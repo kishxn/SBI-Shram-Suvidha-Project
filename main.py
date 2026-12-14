@@ -842,11 +842,17 @@ class VATWindow(QMainWindow):
         self.stack.addWidget(self.page_login)
         self.stack.addWidget(self.page_vat)
         self.stack.addWidget(self.page_pdf)
+
+        # Shram Suvidha page  # NEW
+        self.page_shram = self._build_shram_page()  # NEW
+        self.page_shram.installEventFilter(self)  # NEW
+        self.stack.addWidget(self.page_shram)  # NEW
         self.stack.setCurrentWidget(self.page_login)
 
         # சேமித்த text size, மறைக்கும் columns, கடைசி CSV ஆகியவற்றை load செய்
         self.font_size = self.load_font_size()
         self.apply_font()
+        self.apply_shram_font()  # NEW
         self.apply_hidden_columns()
         self.load_saved_grid()
 
@@ -895,6 +901,7 @@ class VATWindow(QMainWindow):
         self.work_combo.addItem("Select...", "")
         self.work_combo.addItem("VAT", "VAT")
         self.work_combo.addItem("Pdf Extraction", "Pdf Extraction")
+        self.work_combo.addItem("Shram Suvidha Certificate", "Shram Suvidha Certificate")  # NEW
         self.work_combo.setCurrentIndex(0)
 
         work_box = QVBoxLayout()
@@ -937,6 +944,12 @@ class VATWindow(QMainWindow):
             self.stack.setCurrentWidget(self.page_vat)
         elif work_val == "Pdf Extraction":
             self.stack.setCurrentWidget(self.page_pdf)
+        elif work_val == "Shram Suvidha Certificate":  # NEW
+            self.shram_person_pill.setText(user_val)  # NEW
+            self.setWindowTitle("Shram Suvidha")  # NEW
+            self.stack.setCurrentWidget(self.page_shram)  # NEW
+            self.shram_browser.setUrl(QUrl("https://shramsuvidha.gov.in/login"))  # NEW
+            QTimer.singleShot(0, self.fit_shram_table_width)  # NEW
 
     # ------------------------------------------------------------------
     # PAGE 2: VAT
@@ -1082,6 +1095,160 @@ class VATWindow(QMainWindow):
         self.bottom_layout.addWidget(self.webview_card, stretch=1)
         root.addLayout(self.bottom_layout, stretch=1)
         return page
+
+    # ------------------------------------------------------------------   # NEW
+    # PAGE: SHRAM SUVIDHA (VAT page போலவே அதே design)
+    # ------------------------------------------------------------------
+    def _build_shram_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("PageVat")  # VAT page இன் அதே style பயன்படும்
+
+        root = QVBoxLayout(page)
+        root.setContentsMargins(20, 20, 20, 20)
+        root.setSpacing(16)
+
+        # TOP SECTION: toolbar
+        toolbar = QFrame()
+        toolbar.setObjectName("ToolbarPanel")
+        tb_layout = QHBoxLayout(toolbar)
+        tb_layout.setContentsMargins(20, 12, 20, 12)
+        tb_layout.setSpacing(12)
+
+        btn_load = QPushButton("Load")
+        btn_load.setObjectName("PrimaryButton")
+        btn_open_csv = QPushButton("Open CSV")
+        btn_open_csv.setObjectName("SecondaryButton")
+        btn_open_output = QPushButton("Open Output")
+        btn_open_output.setObjectName("SecondaryButton")
+        btn_single = QPushButton("Single")
+        btn_single.setObjectName("SecondaryButton")
+        btn_loop = QPushButton("Loop")
+        btn_loop.setObjectName("SecondaryButton")
+
+        # Work combo: "OSH Download" மட்டும், default ஆகத் தேர்வில்
+        self.shram_work_combo = QComboBox()
+        self.shram_work_combo.addItem("OSH Download", "OSH Download")
+        self.shram_work_combo.setCurrentIndex(0)
+
+        self.shram_person_pill = QLabel("<person name>")
+        self.shram_person_pill.setObjectName("PdfPill")
+        self.shram_person_pill.setAlignment(Qt.AlignCenter)
+
+        pdf_pill = QLabel("<pdf file name>")
+        pdf_pill.setObjectName("PdfPill")
+        pdf_pill.setAlignment(Qt.AlignCenter)
+
+        btn_plus = QPushButton("+")
+        btn_plus.setObjectName("SquareIconButton")
+        btn_minus = QPushButton("-")
+        btn_minus.setObjectName("SquareIconButton")
+
+        for w in (btn_load, btn_open_csv, btn_open_output, btn_single, btn_loop, btn_plus, btn_minus):
+            w.setCursor(Qt.PointingHandCursor)
+
+        tb_layout.addWidget(btn_load, stretch=1)
+        tb_layout.addWidget(btn_open_csv, stretch=1)
+        tb_layout.addWidget(btn_open_output, stretch=1)
+        tb_layout.addWidget(btn_single, stretch=1)
+        tb_layout.addWidget(btn_loop, stretch=1)
+        tb_layout.addWidget(self.shram_work_combo, stretch=1)
+        tb_layout.addWidget(pdf_pill, stretch=0)
+        tb_layout.addWidget(self.shram_person_pill, stretch=0)
+        tb_layout.addWidget(btn_plus, stretch=0)
+        tb_layout.addWidget(btn_minus, stretch=0)
+
+        # +, - மட்டும் இயங்கும்; மற்ற பொத்தான்கள் இப்போது design மட்டும்
+        btn_plus.clicked.connect(lambda: self.change_shram_font(FONT_STEP))
+        btn_minus.clicked.connect(lambda: self.change_shram_font(-FONT_STEP))
+
+        root.addWidget(toolbar)
+
+        # BOTTOM SECTION: இடது table + வலது web view
+        self.shram_bottom_layout = QHBoxLayout()
+        self.shram_bottom_layout.setSpacing(16)
+
+        self.shram_table_card = QFrame()
+        self.shram_table_card.setObjectName("TableCard")
+        table_layout = QVBoxLayout(self.shram_table_card)
+        table_layout.setContentsMargins(0, 0, 0, 0)
+
+        columns = [
+            "Sn",
+            "CIRCLE",
+            "MODULE",
+            "REGION",
+            "BRANCH CODE",
+            "BRANCH NAME",
+            "LIN",
+            "USER ID",
+            "PASSWORD",
+            "Registration Number",
+            "STATUS",
+        ]
+
+        table = QTableWidget(0, len(columns))
+        table.setObjectName("VatTable")
+        table.setHorizontalHeaderLabels(columns)
+        table.setAlternatingRowColors(True)
+        table.verticalHeader().setVisible(False)
+        table.setHorizontalScrollMode(QTableWidget.ScrollPerPixel)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SingleSelection)
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+        table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+        self.shram_grid = table
+        table.horizontalHeader().sectionResized.connect(
+            lambda *_: self.fit_shram_table_width())
+
+        table_layout.addWidget(table)
+        self.shram_bottom_layout.addWidget(self.shram_table_card)
+
+        self.shram_webview_card = QFrame()
+        self.shram_webview_card.setObjectName("WebViewCard")
+        self.shram_webview_card.setMinimumWidth(WEBVIEW_MIN_WIDTH)
+        wv_layout = QVBoxLayout(self.shram_webview_card)
+
+        self.shram_browser = QWebEngineView()
+        self.shram_browser.setUrl(QUrl("about:blank"))
+        wv_layout.addWidget(self.shram_browser)
+
+        self.shram_bottom_layout.addWidget(self.shram_webview_card, stretch=1)
+        root.addLayout(self.shram_bottom_layout, stretch=1)
+        return page
+
+    # ---------- Shram table அகலம் = columns அகலம்; மீதி web view க்கு ----------
+    def fit_shram_table_width(self):
+        grid = getattr(self, "shram_grid", None)
+        card = getattr(self, "shram_table_card", None)
+        if grid is None or card is None:
+            return
+        need = sum(grid.columnWidth(c) for c in range(grid.columnCount())
+                   if not grid.isColumnHidden(c))
+        need += grid.verticalScrollBar().sizeHint().width() + 6
+        avail = self.width() - 40 - self.shram_bottom_layout.spacing()
+        limit = min(int(avail * TABLE_MAX_RATIO), avail - WEBVIEW_MIN_WIDTH)
+        card.setFixedWidth(max(200, min(need, limit)))
+
+    # ---------- Font size: +/- எல்லா page க்கும் ஒரே அளவு ----------
+    def apply_shram_font(self):
+        n = self.font_size
+        self.shram_grid.setStyleSheet(
+            f"QTableWidget#VatTable {{ font-size: {n}px; }}"
+            f"QTableWidget#VatTable QHeaderView::section {{ font-size: {n}px; }}")
+        self.shram_grid.resizeRowsToContents()
+        QTimer.singleShot(0, self.fit_shram_table_width)
+
+    def change_shram_font(self, delta):
+        self.change_font(delta)  # ஏற்கனவே உள்ள method: அளவு மாற்றி setting.txt இல் சேமிக்கும்
+        self.apply_shram_font()
+
+    # ---------- Window அளவு மாறும்போது Shram table அகலத்தைச் சரிசெய் ----------
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "page_shram", None) and event.type() == QEvent.Resize:
+            self.fit_shram_table_width()
+        return super().eventFilter(obj, event)
 
     # ------------------------------------------------------------------
     # PAGE 3: PDF EXTRACTION
