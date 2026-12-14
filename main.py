@@ -285,6 +285,14 @@ PAYMENT_LIST_URL = "https://www.mahagst.gov.in/dashboard/payment-list"
 PAYMENT_DETAILS_URL = (
     "https://www.mahagst.gov.in/dashboard/assessment-order-payments")
 
+# Shram Suvidha Excel active sheet இல் இந்த columns மட்டுமே இருக்க வேண்டும்  # NEW
+SHRAM_COLUMNS = [
+    "Sn", "CIRCLE", "MODULE", "REGION", "BRANCH CODE", "BRANCH NAME", "LIN",
+    "USER ID", "PASSWORD", "Registration Number", "STATUS",
+]
+# LIN வடிவம்: 3-7325-6528-7 (எண்கள் மற்றும் - மட்டும்)  # NEW
+LIN_PATTERN = re.compile(r"[0-9]-[0-9]{4}-[0-9]{4}-[0-9]")
+
 # Excel active sheet இல் இந்த columns மட்டுமே இருக்க வேண்டும்
 EXCEL_COLUMNS = [
     "Sn", "Handle person", "Branch Code", "Branch Name", "TIN", "User id",
@@ -588,6 +596,21 @@ DATA_FILE = os.path.join(SETTING_DIR, "data.tmp")
 SETTING_FILE = os.path.join(SETTING_DIR, "setting.txt")
 # Login page இல் வரும் user பெயர்கள் (ஒரு வரிக்கு ஒரு பெயர்): Setting\name.txt
 NAME_FILE = os.path.join(SETTING_DIR, "name.txt")
+
+# Shram Suvidha folders  # NEW
+#   ShramSuvidha\Input   - load செய்த CSV கோப்புகள்
+#   ShramSuvidha\Output  - output கோப்புகள்
+#   ShramSuvidha\Setting - data.tmp
+SHRAM_DIR = os.path.join(APP_DIR, "ShramSuvidha")
+SHRAM_INPUT_DIR = os.path.join(SHRAM_DIR, "Input")
+SHRAM_OUTPUT_DIR = os.path.join(SHRAM_DIR, "Output")
+SHRAM_SETTING_DIR = os.path.join(SHRAM_DIR, "Setting")
+SHRAM_DATA_FILE = os.path.join(SHRAM_SETTING_DIR, "data.tmp")
+for _d in (SHRAM_INPUT_DIR, SHRAM_OUTPUT_DIR, SHRAM_SETTING_DIR):
+    try:
+        os.makedirs(_d, exist_ok=True)
+    except OSError:
+        pass
 FONT_STEP = 1
 FONT_MIN = 6
 FONT_MAX = 40
@@ -830,6 +853,9 @@ class VATWindow(QMainWindow):
         self.last_creds = None         # reload க்காக (user_id, password)
         self.csv_watch = False   # Open CSV click ஆன பிறகு True
         self.csv_mtime = 0
+        self.shram_csv_path = ""       # NEW
+        self.shram_csv_watch = False   # NEW: Open CSV click ஆன பிறகு True
+        self.shram_csv_mtime = 0       # NEW
 
         self.stack = QStackedWidget()
         self.stack.setObjectName("RootCanvas")
@@ -855,6 +881,7 @@ class VATWindow(QMainWindow):
         self.apply_shram_font()  # NEW
         self.apply_hidden_columns()
         self.load_saved_grid()
+        self.load_saved_shram_grid()  # NEW
 
     # ------------------------------------------------------------------
     # PAGE 1: LOGIN
@@ -1157,7 +1184,11 @@ class VATWindow(QMainWindow):
         tb_layout.addWidget(btn_plus, stretch=0)
         tb_layout.addWidget(btn_minus, stretch=0)
 
-        # +, - மட்டும் இயங்கும்; மற்ற பொத்தான்கள் இப்போது design மட்டும்
+        # Load / Open CSV / Open Output / +, -  (Single, Loop பின்னர்)  # NEW
+        self.shram_lbl_csv = pdf_pill
+        btn_load.clicked.connect(self.on_load_shram_excel)
+        btn_open_csv.clicked.connect(self.open_shram_csv)
+        btn_open_output.clicked.connect(self.open_shram_output)
         btn_plus.clicked.connect(lambda: self.change_shram_font(FONT_STEP))
         btn_minus.clicked.connect(lambda: self.change_shram_font(-FONT_STEP))
 
@@ -1996,11 +2027,11 @@ class VATWindow(QMainWindow):
                     seen[k] = n
         return errs
 
-    def show_validation_errors(self, errs, head):
+    def show_validation_errors(self, errs, head, title="VAT"):
         msg = head + "\n\n" + "\n".join(errs[:20])
         if len(errs) > 20:
             msg += f"\n... and {len(errs) - 20} more error(s)"
-        QMessageBox.critical(self, "VAT", msg)
+        QMessageBox.critical(self, title, msg)
 
     # ---------- Excel Load ----------
     @staticmethod
@@ -2151,15 +2182,16 @@ class VATWindow(QMainWindow):
 
     # ---------- CSV சேமிப்பு / தானியங்கி load ----------
     @staticmethod
-    def write_csv(path, rows):
+    def write_csv(path, rows, columns=None):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8-sig", newline="") as f:
             w = csv.writer(f)
-            w.writerow(EXCEL_COLUMNS)
+            w.writerow(columns or EXCEL_COLUMNS)
             w.writerows(rows)
 
     @staticmethod
-    def read_csv(path, nums_out=None):
+    def read_csv(path, nums_out=None, columns=None):
+        cols = columns or EXCEL_COLUMNS
         # Excel save செய்த CSV (ANSI / ; delimiter / extra காலி columns) உம் படிக்கும்
         text = None
         for enc in ("utf-8-sig", "cp1252"):
@@ -2184,9 +2216,9 @@ class VATWindow(QMainWindow):
             name = " ".join(h.split())
             if name:
                 found.append((i, name))
-        canon = {c.lower(): c for c in EXCEL_COLUMNS}
+        canon = {c.lower(): c for c in cols}
         names = [n.lower() for _, n in found]
-        missing = [c for c in EXCEL_COLUMNS if c.lower() not in names]
+        missing = [c for c in cols if c.lower() not in names]
         extra = [n for _, n in found if n.lower() not in canon]
         dup = sorted({n for n in names if names.count(n) > 1})
         if missing or extra or dup:
@@ -2203,7 +2235,7 @@ class VATWindow(QMainWindow):
         out = []
         for n, r in enumerate(rd[1:], start=2):
             vals = [(r[idx[c]].strip() if idx[c] < len(r) else "")
-                    for c in EXCEL_COLUMNS]
+                    for c in cols]
             if any(vals):
                 out.append(vals)
                 if nums_out is not None:
@@ -2260,6 +2292,7 @@ class VATWindow(QMainWindow):
         super().changeEvent(event)
         if event.type() == QEvent.ActivationChange and self.isActiveWindow():
             QTimer.singleShot(300, self.reload_edited_csv)
+            QTimer.singleShot(300, self.reload_edited_shram_csv)  # NEW
 
     def reload_edited_csv(self):
         if not self.csv_watch or self.loop_mode:
@@ -2304,8 +2337,262 @@ class VATWindow(QMainWindow):
         self.lbl_csv.setText("Loaded File Name : " + os.path.basename(path))
         self.fill_grid(data)
 
+    # ==================================================================
+    # SHRAM SUVIDHA: Load / Open CSV / Open Output  # NEW
+    # ==================================================================
+    def open_shram_output(self):
+        os.makedirs(SHRAM_OUTPUT_DIR, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(SHRAM_OUTPUT_DIR))
+
+    def validate_shram_data(self, data, nums):
+        # data: SHRAM_COLUMNS வரிசையில் row பட்டியல்; nums: ஒவ்வொன்றின் Excel row எண்
+        errs = []
+        col = {c: i for i, c in enumerate(SHRAM_COLUMNS)}
+        required = ["BRANCH CODE", "BRANCH NAME", "LIN", "USER ID", "PASSWORD"]
+
+        for vals, n in zip(data, nums):
+            def v(c):
+                return vals[col[c]].strip()
+
+            # காலி cell
+            for c in required:
+                if not v(c):
+                    errs.append(f"Row {n} - {c}: is empty")
+
+            # BRANCH CODE: எண்கள் மட்டும்
+            code = v("BRANCH CODE")
+            if code and not re.fullmatch(r"[0-9]+", code):
+                errs.append(f'Row {n} - BRANCH CODE: "{code}" must be numbers only')
+
+            # LIN: 3-7325-6528-7 வடிவம்; எண்கள் மற்றும் - மட்டும்
+            lin = v("LIN")
+            if lin:
+                if not re.fullmatch(r"[0-9\-]+", lin):
+                    errs.append(
+                        f'Row {n} - LIN: "{lin}" must contain only numbers and "-"')
+                elif not LIN_PATTERN.fullmatch(lin):
+                    errs.append(
+                        f'Row {n} - LIN: "{lin}" must be in the format 3-7325-6528-7')
+
+            # USER ID / PASSWORD: duplicate அனுமதி - சரிபார்ப்பு இல்லை
+        return errs
+
+    def on_load_shram_excel(self):
+        title = "Shram Suvidha"
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select an Excel / CSV file", "", "Excel / CSV (*.xlsx *.csv)")
+        if not path:
+            return
+
+        if path.lower().endswith(".csv"):
+            rows = None
+            for enc in ("utf-8-sig", "cp1252"):
+                try:
+                    with open(path, "r", encoding=enc, newline="") as f:
+                        text = f.read()
+                    first = text.split("\n", 1)[0]
+                    delim = max(",;\t", key=first.count)
+                    rows = [tuple(r) for r in csv.reader(
+                        io.StringIO(text, newline=""), delimiter=delim)]
+                    break
+                except UnicodeDecodeError:
+                    continue
+                except OSError as e:
+                    QMessageBox.critical(
+                        self, title, f"Could not read the CSV file:\n{e}")
+                    return
+            if rows is None:
+                QMessageBox.critical(
+                    self, title, "Could not determine the encoding of the CSV file")
+                return
+        else:
+            try:
+                from openpyxl import load_workbook
+            except ImportError:
+                QMessageBox.critical(
+                    self, title,
+                    "openpyxl is not installed.\n\npip install openpyxl")
+                return
+            try:
+                wb = load_workbook(path, data_only=True)
+                rows = list(wb.active.iter_rows(values_only=True))
+                wb.close()
+            except Exception as e:
+                QMessageBox.critical(
+                    self, title, f"Could not read the Excel file:\n{e}")
+                return
+
+        if not rows:
+            QMessageBox.critical(self, title, "The active sheet is empty")
+            return
+
+        # header: முன்/பின் இடைவெளி, பெரிய/சிறிய எழுத்து வேறுபாடு பொருட்டல்ல
+        found = []
+        for i, h in enumerate(rows[0]):
+            name = " ".join(str(h).split()) if h is not None else ""
+            if name:
+                found.append((i, name))
+
+        canon = {c.lower(): c for c in SHRAM_COLUMNS}
+        names = [n.lower() for _, n in found]
+        missing = [c for c in SHRAM_COLUMNS if c.lower() not in names]
+        extra = [n for _, n in found if n.lower() not in canon]
+        dup = sorted({n for n in names if names.count(n) > 1})
+        if missing or extra or dup:
+            msg = "The columns in the active sheet are incorrect.\n"
+            if missing:
+                msg += "\nMissing: " + ", ".join(missing)
+            if extra:
+                msg += "\nExtra: " + ", ".join(extra)
+            if dup:
+                msg += "\nDuplicate: " + ", ".join(dup)
+            QMessageBox.critical(self, title, msg)
+            return
+
+        idx = {canon[n.lower()]: i for i, n in found}
+        data = []
+        nums = []  # ஒவ்வொரு data row இன் Excel row எண் (header = 1)
+        for n, r in enumerate(rows[1:], start=2):
+            vals = [self.cell_text(r[idx[c]] if idx[c] < len(r) else None)
+                    for c in SHRAM_COLUMNS]
+            if any(vals):  # முழுக்க காலியான row ஐத் தவிர்
+                data.append(vals)
+                nums.append(n)
+
+        if not data:
+            QMessageBox.warning(self, title, "The sheet has no data rows")
+            return
+
+        errs = self.validate_shram_data(data, nums)
+        if errs:
+            self.show_validation_errors(
+                errs, "The file has errors. Nothing was loaded.", title)
+            return
+
+        # Excel -> ShramSuvidha\Input\<அதே பெயர்>.csv
+        base = os.path.splitext(os.path.basename(path))[0]
+        csv_path = os.path.join(SHRAM_INPUT_DIR, base + ".csv")
+        same_file = os.path.abspath(path) == os.path.abspath(csv_path)
+        if os.path.exists(csv_path) and not same_file:
+            ans = QMessageBox.question(
+                self, title,
+                f"'{base}.csv' already exists.\n"
+                "Overwrite? (previously saved status will be lost)",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ans != QMessageBox.Yes:
+                return
+        try:
+            self.write_csv(csv_path, data, SHRAM_COLUMNS)
+            data = self.read_csv(csv_path, columns=SHRAM_COLUMNS)
+        except (OSError, ValueError) as e:
+            QMessageBox.critical(
+                self, title, f"Could not save/read the CSV:\n{e}")
+            return
+
+        self.shram_csv_path = csv_path
+        self.shram_lbl_csv.setText("Loaded File Name : " + os.path.basename(csv_path))
+        self.fill_shram_grid(data)
+        self.remember_shram_csv()
+
+    def fill_shram_grid(self, data):
+        self.shram_grid.clearSelection()
+        self.shram_grid.setRowCount(len(data))
+        for r, vals in enumerate(data):
+            for c, v in enumerate(vals):
+                self.shram_grid.setItem(r, c, QTableWidgetItem(v))
+        self.shram_grid.resizeColumnsToContents()
+        self.shram_grid.resizeRowsToContents()
+        self.fit_shram_table_width()
+
+    def remember_shram_csv(self):
+        try:
+            os.makedirs(SHRAM_SETTING_DIR, exist_ok=True)
+            with open(SHRAM_DATA_FILE, "w", encoding="utf-8") as f:
+                json.dump({"csv": os.path.basename(self.shram_csv_path)},
+                          f, ensure_ascii=False)
+        except OSError:
+            pass
+
+    def save_shram_grid(self):
+        # Grid இன் தற்போதைய நிலையை (STATUS உட்பட) load ஆன CSV இலேயே எழுது
+        if not self.shram_csv_path or self.shram_grid.rowCount() == 0:
+            return
+        rows = []
+        for r in range(self.shram_grid.rowCount()):
+            vals = []
+            for c in range(len(SHRAM_COLUMNS)):
+                item = self.shram_grid.item(r, c)
+                vals.append(item.text() if item else "")
+            rows.append(vals)
+        try:
+            self.write_csv(self.shram_csv_path, rows, SHRAM_COLUMNS)
+            self.shram_csv_mtime = self.shram_file_mtime()
+        except OSError:
+            pass  # CSV Excel இல் திறந்திருந்தால் எழுத முடியாது
+
+    def shram_file_mtime(self):
+        try:
+            return os.path.getmtime(self.shram_csv_path)
+        except OSError:
+            return 0
+
+    def open_shram_csv(self):
+        if not self.shram_csv_path or not os.path.isfile(self.shram_csv_path):
+            QMessageBox.warning(
+                self, "Shram Suvidha", "Please load an Excel / CSV file first")
+            return
+        self.save_shram_grid()  # சமீபத்திய STATUS CSV இல் இருக்கட்டும்
+        self.shram_csv_mtime = self.shram_file_mtime()
+        self.shram_csv_watch = True
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self.shram_csv_path))
+
+    def reload_edited_shram_csv(self):
+        if not self.shram_csv_watch:
+            return
+        m = self.shram_file_mtime()
+        if m == self.shram_csv_mtime:
+            return
+        nums = []
+        try:
+            data = self.read_csv(self.shram_csv_path, nums, SHRAM_COLUMNS)
+        except OSError:
+            return  # இன்னும் lock இல் - அடுத்த முறை முயற்சி
+        except ValueError as e:
+            self.shram_csv_mtime = m
+            QMessageBox.critical(
+                self, "Shram Suvidha", f"Could not reload the edited CSV:\n{e}")
+            return
+        self.shram_csv_mtime = m
+        errs = self.validate_shram_data(data, nums)
+        if errs:
+            self.show_validation_errors(
+                errs, "The edited CSV has errors. The grid was not refreshed.",
+                "Shram Suvidha")
+            return
+        self.fill_shram_grid(data)
+
+    def load_saved_shram_grid(self):
+        if not os.path.isfile(SHRAM_DATA_FILE):
+            return
+        try:
+            with open(SHRAM_DATA_FILE, "r", encoding="utf-8") as f:
+                obj = json.load(f)
+            name = obj.get("csv", "")
+            if not name:
+                return
+            path = os.path.join(SHRAM_INPUT_DIR, os.path.basename(name))
+            if not os.path.isfile(path):
+                return
+            data = self.read_csv(path, columns=SHRAM_COLUMNS)
+        except (OSError, ValueError, AttributeError, TypeError):
+            return
+        self.shram_csv_path = path
+        self.shram_lbl_csv.setText("Loaded File Name : " + os.path.basename(path))
+        self.fill_shram_grid(data)
+
     def closeEvent(self, event):
         self.save_grid()
+        self.save_shram_grid()  # NEW
         event.accept()
 
     def pdf_name(self):
