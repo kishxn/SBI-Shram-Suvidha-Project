@@ -296,9 +296,9 @@ LIN_PATTERN = re.compile(r"[0-9]-[0-9]{4}-[0-9]{4}-[0-9]")
 # ---------- Shram Suvidha process  # NEW ----------
 SHRAM_LOGIN_URL = "https://shramsuvidha.gov.in/login"
 SHRAM_REG_URL = "https://shramsuvidha.gov.in/registrationOsh"
-# HTML பக்கத்தில் வரும் செய்தி: 3 முறை மீண்டும் முயற்சி
+# 3 முறை வரை மீண்டும் முயற்சி: HTML பக்கத்தில் வரும் "... is required" மற்றும் popup இல் வரும் "Invalid Captcha"
 SHRAM_RETRY_ERRORS = ("username is required", "password is required",
-                      "captcha is required")
+                      "captcha is required", "invalid captcha")
 # Popup இல் வரும் செய்தி: status இல் எழுதி வெளியேறு (retry இல்லை)
 SHRAM_STOP_ERRORS = ("invalid username or password", "user not found")
 
@@ -338,6 +338,22 @@ SHRAM_LOGOUT_JS = """
         return 'opened';
     }
     return 'none';
+})();
+"""
+
+# 1b) "Confirm Logout" window இல் உள்ள <button class="btn btn-danger">Logout</button>
+SHRAM_LOGOUT_CONFIRM_JS = """
+(function () {
+    var items = document.querySelectorAll('button.btn-danger');
+    for (var i = 0; i < items.length; i++) {
+        var el = items[i];
+        var visible = !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+        if (visible && (el.textContent || '').trim().toLowerCase() === 'logout') {
+            el.click();
+            return true;
+        }
+    }
+    return false;
 })();
 """
 
@@ -2920,9 +2936,29 @@ class VATWindow(QMainWindow):
                 SHRAM_LOGOUT_JS,
                 lambda r2: self.shram_on_prelogout(tok, r2, 2)))
             return
-        # Logout click ஆனால் பக்கம் மாற நேரம் கொடு
-        QTimer.singleShot(2500 if res == "clicked" else 300,
-                          lambda: self.shram_open_login(tok))
+        if res == "clicked":
+            # "Confirm Logout" window வரும் -> அதில் Logout button ஐ click
+            QTimer.singleShot(600, lambda: self.shram_confirm_logout(tok, 0))
+            return
+        QTimer.singleShot(300, lambda: self.shram_open_login(tok))
+
+    def shram_confirm_logout(self, tok, tries):
+        if tok != self.shram_token or not self.shram_running:
+            return
+
+        def done(clicked):
+            if tok != self.shram_token or not self.shram_running:
+                return
+            if clicked:
+                # Logout ஆகி பக்கம் மாற நேரம் கொடு
+                QTimer.singleShot(2500, lambda: self.shram_open_login(tok))
+            elif tries < 8:  # window வர 0.5 வினாடி x 8 வரை காத்திரு
+                QTimer.singleShot(500, lambda: self.shram_confirm_logout(tok, tries + 1))
+            else:
+                # Confirm window வரவில்லை -> அப்படியே login பக்கத்துக்குப் போ
+                self.shram_open_login(tok)
+
+        self.shram_browser.page().runJavaScript(SHRAM_LOGOUT_CONFIRM_JS, done)
 
     def shram_open_login(self, tok):
         if tok != self.shram_token or not self.shram_running:
