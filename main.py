@@ -650,6 +650,18 @@ SHRAM_LOGIN_JS = r"""
                     c.click();
                     c.focus();
                     c.__shramFocused = true;
+                    // small letters type / paste செய்தாலும் உடனே BIG letters ஆக மாற்று
+                    var toUpper = function () {
+                        var v = c.value || '';
+                        var u = v.toUpperCase();
+                        if (v !== u) {
+                            var s = c.selectionStart, e = c.selectionEnd;
+                            setVal(c, u);
+                            try { c.setSelectionRange(s, e); } catch (x) {}
+                        }
+                    };
+                    c.addEventListener('input', toUpper);
+                    toUpper();
                 }
                 if (/^[A-Za-z0-9]{6}$/.test((c.value || '').trim())) {
                     clearInterval(codeTimer);
@@ -1018,6 +1030,8 @@ else:
 #   VAT\Setting                   - data.tmp, name.txt, setting.txt
 #   VAT\Input                     - load செய்த எல்லா CSV கோப்புகள்
 VAT_DIR = os.path.join(APP_DIR, "VAT")
+VAT_OUTPUT_DIR = os.path.join(VAT_DIR, "Output")   # VAT இன் "Open Output" இதைத் திறக்கும்
+APP_TITLE = "DN & Associates"                     # window title இன் முன்னொட்டு
 DOWNLOAD_DIR = os.path.join(VAT_DIR, "Output", "ChallanDownload")
 SETTING_DIR = os.path.join(VAT_DIR, "Setting")
 INPUT_DIR = os.path.join(VAT_DIR, "Input")
@@ -1252,7 +1266,7 @@ class VATWindow(QMainWindow):
     def __init__(self, names):
         super().__init__()
         self.names = names  # name.txt இல் உள்ள user பெயர்கள்
-        self.setWindowTitle("VAT")
+        self.setWindowTitle(APP_TITLE)
         self.resize(1280, 800)
 
         self.pending = None  # (user_id, password) - Go click ஆன பிறகு
@@ -1380,7 +1394,7 @@ class VATWindow(QMainWindow):
         layout.setContentsMargins(32, 32, 32, 32)
         layout.setSpacing(18)
 
-        title = QLabel("VAT Login")
+        title = QLabel("LOGIN")
         title.setObjectName("LoginTitle")
         title.setAlignment(Qt.AlignCenter)
         layout.addWidget(title)
@@ -1447,13 +1461,15 @@ class VATWindow(QMainWindow):
         self.login_error.hide()
         self.person_pill.setText(user_val)
         if work_val == "VAT":
+            self.setWindowTitle(f"{APP_TITLE} - VAT")
             self.stack.setCurrentWidget(self.page_vat)
             QTimer.singleShot(0, self.fit_table_width)
         elif work_val == "Pdf Extraction":
+            self.setWindowTitle(f"{APP_TITLE} - Pdf Extraction")
             self.stack.setCurrentWidget(self.page_pdf)
         elif work_val == "Shram Suvidha Certificate":  # NEW
             self.shram_person_pill.setText(user_val)  # NEW
-            self.setWindowTitle("Shram Suvidha")  # NEW
+            self.setWindowTitle(f"{APP_TITLE} - Shram Suvidha")  # NEW
             self.stack.setCurrentWidget(self.page_shram)  # NEW
             self.shram_browser.setUrl(QUrl("https://shramsuvidha.gov.in/login"))  # NEW
             QTimer.singleShot(0, self.fit_shram_table_width)  # NEW
@@ -1941,8 +1957,8 @@ class VATWindow(QMainWindow):
 
     # ---------- ChallanDownload folder ஐத் திற ----------
     def open_challans_folder(self):
-        os.makedirs(DOWNLOAD_DIR, exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(DOWNLOAD_DIR))
+        os.makedirs(VAT_OUTPUT_DIR, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(VAT_OUTPUT_DIR))
 
     # ---------- Loop: எல்லா rows ஐயும் வரிசையாக ----------
     def enable_go(self):
@@ -1992,11 +2008,12 @@ class VATWindow(QMainWindow):
         if row is None:
             self.loop_mode = False
             self.enable_go()
-            self.setWindowTitle("VAT - Loop completed")
+            self.setWindowTitle(f"{APP_TITLE} - VAT - Loop completed")
             self.show_completed()
             return
 
-        self.setWindowTitle(f"VAT - Loop {row + 1} / {self.grid.rowCount()}")
+        self.setWindowTitle(
+            f"{APP_TITLE} - VAT - Loop {row + 1} / {self.grid.rowCount()}")
         self.grid.setCurrentCell(row, 0)
         self.grid.selectRow(row)
         self.grid_row = row
@@ -3238,12 +3255,12 @@ class VATWindow(QMainWindow):
         if row is None:
             self.shram_loop_mode = False
             self.shram_enable_go()
-            self.setWindowTitle("Shram Suvidha - Loop completed")
+            self.setWindowTitle(f"{APP_TITLE} - Shram Suvidha - Loop completed")
             QMessageBox.information(self, "Shram Suvidha", "Completed")
             return
 
         self.setWindowTitle(
-            f"Shram Suvidha - Loop {row + 1} / {self.shram_grid.rowCount()}")
+            f"{APP_TITLE} - Shram Suvidha - Loop {row + 1} / {self.shram_grid.rowCount()}")
         self.shram_grid.setCurrentCell(row, 0)
         self.shram_grid.selectRow(row)
         self.shram_grid_row = row
