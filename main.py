@@ -23,8 +23,10 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
+    QSplitter,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -1356,6 +1358,7 @@ class VATWindow(QMainWindow):
         self.apply_font()
         self.apply_shram_font()  # NEW
         self.apply_hidden_columns()
+        self.apply_shram_columns()
         self.load_saved_grid()
         self.load_saved_shram_grid()  # NEW
 
@@ -1445,6 +1448,7 @@ class VATWindow(QMainWindow):
         self.person_pill.setText(user_val)
         if work_val == "VAT":
             self.stack.setCurrentWidget(self.page_vat)
+            QTimer.singleShot(0, self.fit_table_width)
         elif work_val == "Pdf Extraction":
             self.stack.setCurrentWidget(self.page_pdf)
         elif work_val == "Shram Suvidha Certificate":  # NEW
@@ -1460,6 +1464,8 @@ class VATWindow(QMainWindow):
     def _build_vat_page(self) -> QWidget:
         page = QWidget()
         page.setObjectName("PageVat")
+        self.vat_view_mode = "Both"      # SwapView: Table / Website / Both
+        self.vat_user_sized = False      # Both இல் splitter ஐ இழுத்தால் True
 
         root = QVBoxLayout(page)
         root.setContentsMargins(20, 20, 20, 20)
@@ -1489,8 +1495,8 @@ class VATWindow(QMainWindow):
         self.vat_work_combo.addItem("Payment Details", "Payment Details")
         self.vat_work_combo.addItem(COMBINED_WORK, COMBINED_WORK)
         self.vat_work_combo.setCurrentIndex(0)
-        self.vat_work_combo.currentIndexChanged.connect(
-            lambda _: self.apply_hidden_columns())
+
+        btn_swap = self._make_swap_button(self.set_vat_view)
 
         self.person_pill = QLabel("<person name>")
         self.person_pill.setObjectName("PdfPill")
@@ -1514,6 +1520,7 @@ class VATWindow(QMainWindow):
         tb_layout.addWidget(btn_single, stretch=1)
         tb_layout.addWidget(btn_loop, stretch=1)
         tb_layout.addWidget(self.vat_work_combo, stretch=1)
+        tb_layout.addWidget(btn_swap, stretch=1)
         tb_layout.addWidget(pdf_pill, stretch=0)
         tb_layout.addWidget(self.person_pill, stretch=0)
         tb_layout.addWidget(btn_plus, stretch=0)
@@ -1576,7 +1583,15 @@ class VATWindow(QMainWindow):
             lambda *_: self.fit_table_width())
 
         table_layout.addWidget(table)
-        self.bottom_layout.addWidget(self.table_card)
+
+        # table + webview இடையே இழுத்து அளவு மாற்றும் splitter
+        self.vat_splitter = QSplitter(Qt.Horizontal)
+        self.vat_splitter.setChildrenCollapsible(False)
+        self.vat_splitter.setHandleWidth(self.bottom_layout.spacing())
+        self.table_card.setMinimumWidth(200)
+        self.vat_splitter.addWidget(self.table_card)
+        self.vat_splitter.splitterMoved.connect(
+            lambda *_: setattr(self, "vat_user_sized", True))
 
         # RIGHT PANEL (div3)
         self.webview_card = QFrame()
@@ -1595,7 +1610,10 @@ class VATWindow(QMainWindow):
             self.on_download_requested)
         wv_layout.addWidget(self.browser)
 
-        self.bottom_layout.addWidget(self.webview_card, stretch=1)
+        self.vat_splitter.addWidget(self.webview_card)
+        self.vat_splitter.setStretchFactor(0, 0)
+        self.vat_splitter.setStretchFactor(1, 1)
+        self.bottom_layout.addWidget(self.vat_splitter, stretch=1)
         root.addLayout(self.bottom_layout, stretch=1)
         return page
 
@@ -1605,6 +1623,8 @@ class VATWindow(QMainWindow):
     def _build_shram_page(self) -> QWidget:
         page = QWidget()
         page.setObjectName("PageVat")  # VAT page இன் அதே style பயன்படும்
+        self.shram_view_mode = "Both"      # SwapView: Table / Website / Both
+        self.shram_user_sized = False      # Both இல் splitter ஐ இழுத்தால் True
 
         root = QVBoxLayout(page)
         root.setContentsMargins(20, 20, 20, 20)
@@ -1633,6 +1653,8 @@ class VATWindow(QMainWindow):
         self.shram_work_combo.addItem("OSH Download", "OSH Download")
         self.shram_work_combo.setCurrentIndex(0)
 
+        btn_swap = self._make_swap_button(self.set_shram_view)
+
         self.shram_person_pill = QLabel("<person name>")
         self.shram_person_pill.setObjectName("PdfPill")
         self.shram_person_pill.setAlignment(Qt.AlignCenter)
@@ -1655,6 +1677,7 @@ class VATWindow(QMainWindow):
         tb_layout.addWidget(btn_single, stretch=1)
         tb_layout.addWidget(btn_loop, stretch=1)
         tb_layout.addWidget(self.shram_work_combo, stretch=1)
+        tb_layout.addWidget(btn_swap, stretch=1)
         tb_layout.addWidget(pdf_pill, stretch=0)
         tb_layout.addWidget(self.shram_person_pill, stretch=0)
         tb_layout.addWidget(btn_plus, stretch=0)
@@ -1714,7 +1737,15 @@ class VATWindow(QMainWindow):
             lambda *_: self.fit_shram_table_width())
 
         table_layout.addWidget(table)
-        self.shram_bottom_layout.addWidget(self.shram_table_card)
+
+        # table + webview இடையே இழுத்து அளவு மாற்றும் splitter
+        self.shram_splitter = QSplitter(Qt.Horizontal)
+        self.shram_splitter.setChildrenCollapsible(False)
+        self.shram_splitter.setHandleWidth(self.shram_bottom_layout.spacing())
+        self.shram_table_card.setMinimumWidth(200)
+        self.shram_splitter.addWidget(self.shram_table_card)
+        self.shram_splitter.splitterMoved.connect(
+            lambda *_: setattr(self, "shram_user_sized", True))
 
         self.shram_webview_card = QFrame()
         self.shram_webview_card.setObjectName("WebViewCard")
@@ -1726,22 +1757,56 @@ class VATWindow(QMainWindow):
         self.shram_browser.loadFinished.connect(self.on_shram_load_finished)  # NEW
         wv_layout.addWidget(self.shram_browser)
 
-        self.shram_bottom_layout.addWidget(self.shram_webview_card, stretch=1)
+        self.shram_splitter.addWidget(self.shram_webview_card)
+        self.shram_splitter.setStretchFactor(0, 0)
+        self.shram_splitter.setStretchFactor(1, 1)
+        self.shram_bottom_layout.addWidget(self.shram_splitter, stretch=1)
         root.addLayout(self.shram_bottom_layout, stretch=1)
         return page
 
     # ---------- Shram table அகலம் = columns அகலம்; மீதி web view க்கு ----------
-    def fit_shram_table_width(self):
+    def fit_shram_table_width(self, force=False):
         grid = getattr(self, "shram_grid", None)
-        card = getattr(self, "shram_table_card", None)
-        if grid is None or card is None:
+        sp = getattr(self, "shram_splitter", None)
+        if grid is None or sp is None:
+            return
+        if self.shram_view_mode != "Both":
+            return
+        if self.shram_user_sized and not force:
             return
         need = sum(grid.columnWidth(c) for c in range(grid.columnCount())
                    if not grid.isColumnHidden(c))
         need += grid.verticalScrollBar().sizeHint().width() + 6
-        avail = self.width() - 40 - self.shram_bottom_layout.spacing()
+        avail = sp.width() if sp.width() > 100 else self.width() - 40
+        avail -= sp.handleWidth()
         limit = min(int(avail * TABLE_MAX_RATIO), avail - WEBVIEW_MIN_WIDTH)
-        card.setFixedWidth(max(200, min(need, limit)))
+        w = max(200, min(need, limit))
+        sp.setSizes([w, max(1, avail - w)])
+
+    # ---------- SwapView (Shram): Table / Website / Both ----------
+    def set_shram_view(self, mode):
+        self.shram_view_mode = mode
+        self.shram_user_sized = False
+        self.shram_table_card.setVisible(mode in ("Table", "Both"))
+        self.shram_webview_card.setVisible(mode in ("Website", "Both"))
+        self.apply_shram_columns()
+        if mode == "Both":
+            QTimer.singleShot(0, lambda: self.fit_shram_table_width(True))
+
+    def apply_shram_columns(self):
+        # Both: BRANCH NAME, Registration Number, STATUS மட்டும்; Table / Website: எல்லா columns
+        grid = getattr(self, "shram_grid", None)
+        if grid is None:
+            return
+        show = None
+        if self.shram_view_mode == "Both":
+            show = {"BRANCH NAME", "Registration Number", "STATUS"}
+        for c, col in enumerate(SHRAM_COLUMNS):
+            visible = show is None or col in show
+            grid.setColumnHidden(c, not visible)
+            if visible:
+                grid.resizeColumnToContents(c)
+        self.fit_shram_table_width()
 
     # ---------- Font size: +/- எல்லா page க்கும் ஒரே அளவு ----------
     def apply_shram_font(self):
@@ -1806,41 +1871,61 @@ class VATWindow(QMainWindow):
         self.grid.resizeRowsToContents()
         QTimer.singleShot(0, self.fit_table_width)
 
+    # ---------- SwapView button (VAT + Shram): label எப்போதும் "SwapView" ----------
+    def _make_swap_button(self, handler):
+        btn = QPushButton("SwapView")
+        btn.setObjectName("SecondaryButton")
+        btn.setCursor(Qt.PointingHandCursor)
+        menu = QMenu(btn)
+        for name in ("Table", "Website", "Both"):
+            act = menu.addAction(name)
+            act.triggered.connect(lambda _checked=False, m=name: handler(m))
+        btn.setMenu(menu)
+        return btn
+
+    # ---------- SwapView (VAT): Table / Website / Both ----------
+    def set_vat_view(self, mode):
+        self.vat_view_mode = mode
+        self.vat_user_sized = False
+        self.table_card.setVisible(mode in ("Table", "Both"))
+        self.webview_card.setVisible(mode in ("Website", "Both"))
+        self.apply_hidden_columns()
+        if mode == "Both":
+            QTimer.singleShot(0, lambda: self.fit_table_width(True))
+
     def apply_hidden_columns(self):
-        # Work க்கேற்ப "Branch Code" + அந்த Work இன் status column மட்டும் தெரியும்;
-        # மற்றவை மறையும் (தரவு grid இலும் CSV இலும் அப்படியே இருக்கும்)
+        # Both: Branch Code + 2 status columns மட்டும்; Table / Website: எல்லா columns
         grid = getattr(self, "grid", None)
-        combo = getattr(self, "vat_work_combo", None)
-        if grid is None or combo is None:
+        if grid is None:
             return
-        show = {"Branch Code"}
-        work = combo.currentData()
-        if work == "Challan Download":
-            show.add("Challan Download Status")
-        elif work == "Payment Details":
-            show.add("Payment Details Status")
-        elif work == COMBINED_WORK:
-            show.add("Challan Download Status")
-            show.add("Payment Details Status")
+        show = None
+        if self.vat_view_mode == "Both":
+            show = {"Branch Code", "Challan Download Status", "Payment Details Status"}
         for c, col in enumerate(EXCEL_COLUMNS):
-            visible = col in show
+            visible = show is None or col in show
             grid.setColumnHidden(c, not visible)
             if visible:
                 grid.resizeColumnToContents(c)
         self.fit_table_width()
 
-    # ---------- Table card அகலம் = தெரியும் columns அகலம்; மீதி webview க்கு ----------
-    def fit_table_width(self):
+    # ---------- Both இல் table அகலம் = தெரியும் columns அகலம்; மீதி webview க்கு ----------
+    def fit_table_width(self, force=False):
         grid = getattr(self, "grid", None)
-        card = getattr(self, "table_card", None)
-        if grid is None or card is None:
+        sp = getattr(self, "vat_splitter", None)
+        if grid is None or sp is None:
+            return
+        if self.vat_view_mode != "Both":
+            return
+        if self.vat_user_sized and not force:
             return
         need = sum(grid.columnWidth(c) for c in range(grid.columnCount())
                    if not grid.isColumnHidden(c))
         need += grid.verticalScrollBar().sizeHint().width() + 6
-        avail = self.width() - 40 - self.bottom_layout.spacing()
+        avail = sp.width() if sp.width() > 100 else self.width() - 40
+        avail -= sp.handleWidth()
         limit = min(int(avail * TABLE_MAX_RATIO), avail - WEBVIEW_MIN_WIDTH)
-        card.setFixedWidth(max(200, min(need, limit)))
+        w = max(200, min(need, limit))
+        sp.setSizes([w, max(1, avail - w)])
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -3969,6 +4054,13 @@ class VATWindow(QMainWindow):
 
 
 if __name__ == "__main__":
+    # webview மறைந்திருக்கும்போதும் process வேகம் குறையாமல் இருக்க
+    _flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = (
+        _flags + " --disable-background-timer-throttling"
+        " --disable-renderer-backgrounding"
+        " --disable-backgrounding-occluded-windows"
+        " --disable-features=IntensiveWakeUpThrottling").strip()
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
 
