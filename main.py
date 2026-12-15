@@ -1275,6 +1275,7 @@ class VATWindow(QMainWindow):
         self.shram_b64_pos = 0         # NEW
         self.shram_regnos = []         # NEW: way2 இல் நகலெடுத்த Registration Number கள்
         self.shram_size_done = False   # NEW: rows per page = 100 அமைக்கப்பட்டதா
+        self.shram_session = None      # NEW: இப்போது login ஆகியிருக்கும் (USER ID, PASSWORD); இல்லையெனில் None
         self.shram_search_retry = False  # NEW: LIN கிடைக்காவிட்டால் ஒருமுறை மீண்டும் தேடு
 
         self.stack = QStackedWidget()
@@ -3046,6 +3047,7 @@ class VATWindow(QMainWindow):
     def shram_fail(self, text, critical=False):
         # தனி run: message box. Loop: STATUS cell இல் எழுதி அடுத்த row க்குப் போ
         self.shram_running = False
+        self.shram_session = None
         if not self.shram_loop_mode:
             self.shram_enable_go()
             box = QMessageBox.critical if critical else QMessageBox.warning
@@ -3067,6 +3069,7 @@ class VATWindow(QMainWindow):
                 self, "Shram Suvidha", "This row is already done. Skipped.")
             return
         self.shram_retry = 0
+        self.shram_session = None  # Single: ஒவ்வொரு முறையும் logout + login கட்டாயம்
         self.shram_on_go()
 
     # ---------- Loop ----------
@@ -3076,6 +3079,7 @@ class VATWindow(QMainWindow):
                 self, "Shram Suvidha", "Please load an Excel / CSV file first")
             return
         self.shram_loop_mode = True
+        self.shram_session = None  # Loop இன் முதல் entry: logout + login கட்டாயம்
         self.shram_loop_rows = list(range(self.shram_grid.rowCount()))
         self.shram_btn_go.setEnabled(False)
         self.shram_btn_loop.setEnabled(False)
@@ -3131,11 +3135,37 @@ class VATWindow(QMainWindow):
         self.shram_btn_go.setEnabled(False)
         self.shram_btn_loop.setEnabled(False)
 
-        # 1) முதலில் Logout (ஏற்கனவே login இருந்தால்); பிறகு login page
-        self.shram_stage = "prelogout"
         tok = self.shram_token
+
+        # Loop: முந்தைய entry க்கும் அதே USER ID / PASSWORD என்றால் logout, login, reload இல்லை;
+        # registrationOsh பக்கத்திலிருந்தே LIN தேடலைத் தொடர்
+        if (self.shram_loop_mode and self.shram_session is not None
+                and self.shram_session == self.shram_creds):
+            self.shram_browser.page().runJavaScript(
+                "location.href", lambda url: self.shram_on_reuse(tok, url))
+            return
+
+        self.shram_start_login_flow(tok)
+
+    def shram_start_login_flow(self, tok):
+        if tok != self.shram_token or not self.shram_running:
+            return
+        # 1) முதலில் Logout (ஏற்கனவே login இருந்தால்); பிறகு login page
+        self.shram_session = None
+        self.shram_stage = "prelogout"
         self.shram_browser.page().runJavaScript(
             SHRAM_LOGOUT_JS, lambda res: self.shram_on_prelogout(tok, res, 1))
+
+    def shram_on_reuse(self, tok, url):
+        if tok != self.shram_token or not self.shram_running:
+            return
+        u = str(url or "").lower()
+        if "registrationosh" in u:
+            self.shram_begin_table(False)       # reload இல்லாமல் அப்படியே தேடு
+        elif u and "/login" not in u and not u.startswith("about:"):
+            self.shram_open_registration()      # login இருக்கிறது; registrationOsh க்கு மட்டும் போ
+        else:
+            self.shram_start_login_flow(tok)    # session முடிந்துவிட்டது -> மீண்டும் login
 
     def shram_on_prelogout(self, tok, res, attempt):
         if tok != self.shram_token or not self.shram_running:
@@ -3308,6 +3338,7 @@ class VATWindow(QMainWindow):
             return
         # "Invalid Username or Password" / "User not found" / retry முடிந்தது
         self.shram_running = False
+        self.shram_session = None
         self.shram_set_status(msg)
         self.save_shram_grid()
         if self.shram_loop_mode:
@@ -3335,7 +3366,8 @@ class VATWindow(QMainWindow):
             self.shram_fail("Could not open the registration page")
             return
 
-        # registrationOsh பக்கம் திறந்தது -> table சரிபார்ப்பு
+        # registrationOsh பக்கம் திறந்தது -> இந்த USER ID இன் session தொடர்கிறது
+        self.shram_session = self.shram_creds
         self.shram_begin_table(False)
 
     # ==================================================================
