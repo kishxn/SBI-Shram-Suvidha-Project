@@ -1,3 +1,4 @@
+import base64
 import csv
 import io
 import json
@@ -354,6 +355,169 @@ SHRAM_LOGOUT_CONFIRM_JS = """
         }
     }
     return false;
+})();
+"""
+
+# ---------- registrationOsh பக்கம்: table, Action, PDF (blob) ----------
+# பொதுவான helper: "Registration Number" header உள்ள table ஐக் கண்டுபிடி
+SHRAM_TBL_HELPER = r"""
+function norm(s) { return (s || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
+function findTable() {
+    var tables = document.querySelectorAll('table');
+    for (var i = 0; i < tables.length; i++) {
+        var heads = tables[i].querySelectorAll('thead th, thead td');
+        if (!heads.length) heads = tables[i].querySelectorAll('tr:first-child th');
+        for (var j = 0; j < heads.length; j++) {
+            if (norm(heads[j].textContent).indexOf('registration number') >= 0) {
+                return {t: tables[i], heads: heads};
+            }
+        }
+    }
+    return null;
+}
+"""
+
+# Blob (PDF) ஐப் பிடிக்கும் hook; window.open ஐ நிறுத்தி PDF viewer திறக்காமல் தடுக்கும்
+SHRAM_HOOK_JS = r"""
+(function () {
+    if (window.__shramHooked) return true;
+    window.__shramHooked = true;
+    window.__shramBlob = null;
+    window.__shramBlobUrl = '';
+    var origCreate = URL.createObjectURL;
+    URL.createObjectURL = function (obj) {
+        var u = origCreate.apply(this, arguments);
+        try {
+            if (obj && obj.size > 0) {
+                var ty = (obj.type || '').toLowerCase();
+                var ok = ty.indexOf('pdf') >= 0 || ty === '' || ty.indexOf('octet') >= 0;
+                var cur = window.__shramBlob;
+                var curPdf = cur && (cur.type || '').toLowerCase().indexOf('pdf') >= 0;
+                if (ok && (ty.indexOf('pdf') >= 0 || !curPdf)) {
+                    window.__shramBlob = obj;
+                    window.__shramBlobUrl = u;
+                }
+            }
+        } catch (e) {}
+        return u;
+    };
+    window.open = function (u) {
+        window.__shramOpened = String(u || '');
+        var loc = {};
+        Object.defineProperty(loc, 'href', {
+            get: function () { return window.__shramOpened; },
+            set: function (v) { window.__shramOpened = String(v); }
+        });
+        var stub = {
+            closed: false, focus: function () {}, close: function () {},
+            document: {write: function () {}, writeln: function () {},
+                       open: function () {}, close: function () {}}
+        };
+        Object.defineProperty(stub, 'location', {
+            get: function () { return loc; },
+            set: function (v) { window.__shramOpened = String(v); }
+        });
+        return stub;
+    };
+    return true;
+})();
+"""
+
+# Table வரிசைகளைப் படி: Registration Number, Establishment Name
+SHRAM_TABLE_JS = r"""
+(function () {
+    %HELPER%
+    var out = {found: false, rows: [], regIdx: -1, nameIdx: -1, notfound: false};
+    var txt = norm(document.body.innerText);
+    if (txt.indexOf('records not found') >= 0 || txt.indexOf('no records found') >= 0) {
+        out.notfound = true;
+    }
+    var f = findTable();
+    if (!f) return JSON.stringify(out);
+    out.found = true;
+    for (var j = 0; j < f.heads.length; j++) {
+        var n = norm(f.heads[j].textContent);
+        if (n.indexOf('registration number') >= 0 && out.regIdx < 0) out.regIdx = j;
+        if (n.indexOf('establishment name') >= 0 && out.nameIdx < 0) out.nameIdx = j;
+    }
+    if (out.regIdx < 0 || out.nameIdx < 0) return JSON.stringify(out);
+    var rows = f.t.querySelectorAll('tbody tr');
+    for (var i = 0; i < rows.length; i++) {
+        var cells = rows[i].children;
+        if (cells.length <= Math.max(out.regIdx, out.nameIdx)) continue;
+        out.rows.push({
+            i: i,
+            reg: (cells[out.regIdx].textContent || '').trim(),
+            name: (cells[out.nameIdx].textContent || '').replace(/\s+/g, ' ').trim()
+        });
+    }
+    return JSON.stringify(out);
+})();
+"""
+
+# அந்த வரிசையின் "Action" button ஐ click
+SHRAM_ACTION_JS = r"""
+(function () {
+    %HELPER%
+    document.body.click();   // திறந்திருக்கும் dropdown ஐ மூடு
+    var f = findTable();
+    if (!f) return 'no_table';
+    var tr = f.t.querySelectorAll('tbody tr')[%IDX%];
+    if (!tr) return 'no_row';
+    var btn = null;
+    var bs = tr.querySelectorAll('button');
+    for (var i = 0; i < bs.length; i++) {
+        if (norm(bs[i].textContent) === 'action') { btn = bs[i]; break; }
+    }
+    if (!btn) btn = tr.querySelector('.dropdown-toggle');
+    if (!btn) return 'no_button';
+    btn.scrollIntoView({block: 'center'});
+    btn.click();
+    return 'ok';
+})();
+"""
+
+# Dropdown இல் %OPTION% (way1: "View Registration Application", way2: "Registration Certificate") ஐ click
+SHRAM_ITEM_JS = r"""
+(function () {
+    var items = document.querySelectorAll('.dropdown-menu.show .dropdown-item, .dropdown-item');
+    for (var i = 0; i < items.length; i++) {
+        var el = items[i];
+        var txt = (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        var vis = !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+        if (vis && txt.indexOf(%OPTION%) >= 0) {
+            el.click();
+            return true;
+        }
+    }
+    return false;
+})();
+"""
+
+SHRAM_RESET_BLOB_JS = ("window.__shramBlob = null; window.__shramBlobUrl = ''; "
+                       "window.__shramB64 = ''; window.__shramB64Done = false; "
+                       "window.__shramOpened = ''; true;")
+
+# பிடிபட்ட blob இன் அளவு|வகை
+SHRAM_BLOB_INFO_JS = ("(function () { var b = window.__shramBlob; "
+                      "return b ? ((b.size || 0) + '|' + (b.type || '')) : ''; })();")
+
+# Blob ஐ base64 ஆக மாற்று
+SHRAM_BLOB_READ_JS = r"""
+(function () {
+    var b = window.__shramBlob;
+    window.__shramB64 = '';
+    window.__shramB64Done = false;
+    if (!b) { window.__shramB64Done = 'error'; return false; }
+    var fr = new FileReader();
+    fr.onload = function () {
+        var s = String(fr.result || '');
+        window.__shramB64 = s.substring(s.indexOf(',') + 1);
+        window.__shramB64Done = true;
+    };
+    fr.onerror = function () { window.__shramB64Done = 'error'; };
+    fr.readAsDataURL(b);
+    return true;
 })();
 """
 
@@ -1066,6 +1230,28 @@ class VATWindow(QMainWindow):
         self.shram_status_checks = 0   # NEW
         self.shram_login_checks = 0    # NEW
         self.shram_last_status = None  # NEW
+        self.shram_rows = []           # NEW: website table வரிசைகள்
+        self.shram_todo = []           # NEW: Registration Number காலியான வரிசைகள் (way1)
+        self.shram_pos = 0             # NEW
+        self.shram_cur = None          # NEW
+        self.shram_table_polls = 0     # NEW
+        self.shram_resume = False      # NEW
+        self.shram_reloaded = False    # NEW
+        self.shram_downloaded = 0      # NEW
+        self.shram_failed = 0          # NEW
+        self.shram_skipped = 0         # NEW
+        self.shram_last_err = ""       # NEW
+        self.shram_dl_expected = False  # NEW
+        self.shram_pdf_saved = False   # NEW
+        self.shram_dir = ""            # NEW: இப்போதைய PDF folder
+        self.shram_base = ""           # NEW: இப்போதைய PDF பெயர் (.pdf இல்லாமல்)
+        self.shram_item_tries = 0      # NEW
+        self.shram_blob_polls = 0      # NEW
+        self.shram_b64_polls = 0       # NEW
+        self.shram_b64_parts = []      # NEW
+        self.shram_b64_total = 0       # NEW
+        self.shram_b64_pos = 0         # NEW
+        self.shram_regnos = []         # NEW: way2 இல் நகலெடுத்த Registration Number கள்
 
         self.stack = QStackedWidget()
         self.stack.setObjectName("RootCanvas")
@@ -2978,6 +3164,11 @@ class VATWindow(QMainWindow):
 
     # ---------- page load ஆன பிறகு ----------
     def on_shram_load_finished(self, ok):
+        if self.shram_stage == "reg_reload":
+            self.shram_stage = None
+            QTimer.singleShot(1500, lambda: self.shram_begin_table(True))
+            return
+
         if self.shram_stage == "reg_page":
             self.shram_stage = None
             tok = self.shram_token
@@ -3120,16 +3311,327 @@ class VATWindow(QMainWindow):
             self.shram_fail("Could not open the registration page")
             return
 
-        # ---- அடுத்த படிகள் இங்கே சேர்க்கப்படும் ----
-        self.shram_set_status("Registration page opened")
-        self.save_shram_grid()
+        # registrationOsh பக்கம் திறந்தது -> table சரிபார்ப்பு
+        self.shram_begin_table(False)
+
+    # ==================================================================
+    # registrationOsh: table -> Registration Number காலி என்றால் way1 (PDF download)
+    # ==================================================================
+    def shram_finish_row(self, status):
+        # இந்த row இன் process முடிவு: STATUS எழுதி, Loop என்றால் அடுத்த row க்கு
         self.shram_running = False
+        self.shram_dl_expected = False
+        self.shram_set_status(status)
+        self.save_shram_grid()
         if self.shram_loop_mode:
-            # அடுத்த row இன் படி 1 (Logout) தானாகவே logout செய்யும்
             QTimer.singleShot(1000, self.shram_loop_next)
         else:
             self.shram_enable_go()
-            QMessageBox.information(self, "Shram Suvidha", "Completed")
+            QMessageBox.information(self, "Shram Suvidha", status)
+
+    def shram_begin_table(self, resume):
+        if not self.shram_running:
+            return
+        self.shram_resume = resume
+        self.shram_table_polls = 0
+        if not resume:
+            self.shram_reloaded = False
+            self.shram_downloaded = 0
+            self.shram_failed = 0
+            self.shram_skipped = 0
+            self.shram_last_err = ""
+            self.shram_regnos = []
+        self.shram_browser.page().runJavaScript(SHRAM_HOOK_JS)
+        QTimer.singleShot(1000, self.shram_poll_table)
+
+    def shram_poll_table(self):
+        if not self.shram_running:
+            return
+        script = SHRAM_TABLE_JS.replace("%HELPER%", SHRAM_TBL_HELPER)
+        self.shram_browser.page().runJavaScript(script, self.shram_on_table)
+
+    def shram_on_table(self, raw):
+        if not self.shram_running:
+            return
+        self.shram_table_polls += 1
+        try:
+            res = json.loads(raw) if raw else {}
+        except ValueError:
+            res = {}
+        rows = res.get("rows") or []
+
+        if res.get("found") and rows:
+            if self.shram_resume:
+                self.shram_resume = False
+                QTimer.singleShot(500, self.shram_next_download)
+            else:
+                self.shram_process_rows(rows)
+            return
+
+        if res.get("found") and (res.get("regIdx", -1) < 0
+                                 or res.get("nameIdx", -1) < 0):
+            if self.shram_table_polls >= 5:
+                self.shram_finish_row(
+                    "Registration Number / Establishment Name column not found")
+                return
+        elif res.get("notfound") and self.shram_table_polls >= 2:
+            self.shram_finish_row("Records Not Found")
+            return
+
+        if self.shram_table_polls < 25:  # 25 x 1 வினாடி வரை table க்காகக் காத்திரு
+            QTimer.singleShot(1000, self.shram_poll_table)
+            return
+        self.shram_finish_row("Records Not Found")
+
+    def shram_process_rows(self, rows):
+        self.shram_rows = rows
+        # Registration Number காலி (அல்லது "-") = way1 : View Registration Application
+        # Registration Number உள்ளது          = way2 : Registration Certificate
+        self.shram_todo = []
+        for r in rows:
+            r = dict(r)
+            empty = re.fullmatch(r"[\s\-]*", r.get("reg", "")) is not None
+            r["mode"] = "way1" if empty else "way2"
+            self.shram_todo.append(r)
+        self.shram_skipped = 0
+        self.shram_pos = 0
+        self.shram_next_download()
+
+    def shram_save_regno(self, reg):
+        # way2: website table இன் Registration Number ஐ form table இல் சேமி
+        reg = (reg or "").strip()
+        if not reg or reg in self.shram_regnos:
+            return
+        self.shram_regnos.append(reg)
+        row = self.shram_grid_row
+        if 0 <= row < self.shram_grid.rowCount():
+            col = SHRAM_COLUMNS.index("Registration Number")
+            self.shram_grid.setItem(
+                row, col, QTableWidgetItem(", ".join(self.shram_regnos)))
+            self.shram_grid.resizeColumnToContents(col)
+            self.fit_shram_table_width()
+            self.save_shram_grid()
+
+    def shram_cell(self, col):
+        item = self.shram_grid.item(self.shram_grid_row, SHRAM_COLUMNS.index(col))
+        return item.text().strip() if item else ""
+
+    @staticmethod
+    def shram_safe_name(s, default):
+        s = re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", s or "")
+        s = re.sub(r"\s+", " ", s).strip().strip(".").strip()
+        return s[:100].strip() or default
+
+    @staticmethod
+    def shram_unique_path(folder, base):
+        # பெயர்.pdf இருந்தால் பெயர்_1.pdf, பெயர்_2.pdf ...
+        path = os.path.join(folder, base + ".pdf")
+        n = 0
+        while os.path.exists(path):
+            n += 1
+            path = os.path.join(folder, f"{base}_{n}.pdf")
+        return path
+
+    def shram_finish_downloads(self):
+        parts = []
+        if self.shram_downloaded:
+            parts.append(f"{self.shram_downloaded} PDF(s) downloaded")
+        if self.shram_failed:
+            parts.append(f"{self.shram_failed} failed ({self.shram_last_err})")
+        if self.shram_skipped:
+            parts.append(
+                f"{self.shram_skipped} skipped (Registration Number available)")
+        status = ", ".join(parts)
+        if self.shram_downloaded and not self.shram_failed:
+            status = "Done - " + status
+        self.shram_finish_row(status)
+
+    def shram_next_download(self):
+        if not self.shram_running:
+            return
+        if self.shram_pos >= len(self.shram_todo):
+            self.shram_finish_downloads()
+            return
+        self.shram_cur = self.shram_todo[self.shram_pos]
+        self.shram_pos += 1
+        if self.shram_cur.get("mode") == "way2":
+            self.shram_save_regno(self.shram_cur.get("reg", ""))
+
+        # Folder: Output\CIRCLE\MODULE\REGION ; பெயர்: <Establishment Name>.pdf
+        parts = [self.shram_safe_name(self.shram_cell(c), "_")
+                 for c in ("CIRCLE", "MODULE", "REGION")]
+        self.shram_dir = os.path.join(SHRAM_OUTPUT_DIR, *parts)
+        self.shram_base = self.shram_safe_name(
+            self.shram_cur.get("name", ""), "Unnamed")
+        try:
+            os.makedirs(self.shram_dir, exist_ok=True)
+        except OSError as e:
+            self.shram_row_failed(f"Could not create folder: {e}")
+            return
+
+        self.shram_pdf_saved = False
+        self.shram_dl_expected = True
+        self.shram_item_tries = 0
+        self.shram_browser.page().runJavaScript(SHRAM_RESET_BLOB_JS)
+        script = (SHRAM_ACTION_JS.replace("%HELPER%", SHRAM_TBL_HELPER)
+                  .replace("%IDX%", str(int(self.shram_cur["i"]))))
+        self.shram_browser.page().runJavaScript(script, self.shram_on_action)
+
+    def shram_row_failed(self, msg):
+        self.shram_failed += 1
+        self.shram_last_err = msg
+        self.shram_dl_expected = False
+        QTimer.singleShot(500, self.shram_next_download)
+
+    def shram_on_action(self, res):
+        if not self.shram_running:
+            return
+        if res == "ok":
+            QTimer.singleShot(700, self.shram_click_item)
+            return
+        if res == "no_table" and not self.shram_reloaded:
+            # பக்கம் மாறியிருக்கலாம்: ஒருமுறை registrationOsh ஐ மீண்டும் load செய்து இதே row ஐத் தொடர்
+            self.shram_reloaded = True
+            self.shram_pos -= 1
+            self.shram_stage = "reg_reload"
+            self.shram_browser.setUrl(QUrl(SHRAM_REG_URL))
+            return
+        self.shram_row_failed(f"Action button not found ({res})")
+
+    def shram_click_item(self):
+        if not self.shram_running:
+            return
+        option = ("registration certificate"
+                  if self.shram_cur and self.shram_cur.get("mode") == "way2"
+                  else "view registration application")
+        script = SHRAM_ITEM_JS.replace("%OPTION%", json.dumps(option))
+        self.shram_browser.page().runJavaScript(script, self.shram_on_item)
+
+    def shram_on_item(self, ok):
+        if not self.shram_running:
+            return
+        if ok:
+            self.shram_blob_polls = 0
+            QTimer.singleShot(800, self.shram_poll_blob)
+        elif self.shram_item_tries < 8:
+            self.shram_item_tries += 1
+            QTimer.singleShot(500, self.shram_click_item)
+        else:
+            way2 = self.shram_cur and self.shram_cur.get("mode") == "way2"
+            self.shram_row_failed(
+                "Registration Certificate option not found" if way2
+                else "View Registration Application option not found")
+
+    # ---------- PDF (blob) ஐப் பிடித்து save ----------
+    def shram_poll_blob(self):
+        if not self.shram_running or self.shram_pdf_saved:
+            return
+        self.shram_blob_polls += 1
+        self.shram_browser.page().runJavaScript(
+            SHRAM_BLOB_INFO_JS, self.shram_on_blob_info)
+
+    def shram_on_blob_info(self, info):
+        if not self.shram_running or self.shram_pdf_saved:
+            return
+        size = 0
+        try:
+            size = int(str(info or "0").split("|")[0] or 0)
+        except ValueError:
+            pass
+        if size > 0:
+            self.shram_b64_polls = 0
+            self.shram_browser.page().runJavaScript(SHRAM_BLOB_READ_JS)
+            QTimer.singleShot(300, self.shram_poll_b64)
+        elif self.shram_blob_polls < 60:  # 60 x 0.5 வினாடி = 30 வினாடி
+            QTimer.singleShot(500, self.shram_poll_blob)
+        else:
+            self.shram_row_failed("PDF not received")
+
+    def shram_poll_b64(self):
+        if not self.shram_running or self.shram_pdf_saved:
+            return
+        self.shram_b64_polls += 1
+        self.shram_browser.page().runJavaScript(
+            "window.__shramB64Done", self.shram_on_b64_done)
+
+    def shram_on_b64_done(self, done):
+        if not self.shram_running or self.shram_pdf_saved:
+            return
+        if done is True:
+            self.shram_browser.page().runJavaScript(
+                "window.__shramB64.length", self.shram_on_b64_len)
+        elif done == "error" or self.shram_b64_polls >= 100:
+            self.shram_row_failed("Could not read the PDF")
+        else:
+            QTimer.singleShot(300, self.shram_poll_b64)
+
+    def shram_on_b64_len(self, n):
+        self.shram_b64_parts = []
+        self.shram_b64_total = int(n or 0)
+        self.shram_b64_pos = 0
+        self.shram_fetch_chunk()
+
+    def shram_fetch_chunk(self):
+        if not self.shram_running or self.shram_pdf_saved:
+            return
+        # 800000 = 4 இன் மடங்கு (base64 துண்டுகள் சரியாக இணைய)
+        self.shram_browser.page().runJavaScript(
+            f"window.__shramB64.substr({self.shram_b64_pos}, 800000)",
+            self.shram_on_chunk)
+
+    def shram_on_chunk(self, part):
+        if not self.shram_running or self.shram_pdf_saved:
+            return
+        self.shram_b64_parts.append(part or "")
+        self.shram_b64_pos += 800000
+        if self.shram_b64_pos < self.shram_b64_total:
+            self.shram_fetch_chunk()
+            return
+        try:
+            data = base64.b64decode("".join(self.shram_b64_parts))
+        except (ValueError, TypeError):
+            self.shram_row_failed("Could not decode the PDF")
+            return
+        if not data.startswith(b"%PDF"):
+            self.shram_row_failed("Received file is not a PDF")
+            return
+        path = self.shram_unique_path(self.shram_dir, self.shram_base)
+        try:
+            with open(path, "wb") as f:
+                f.write(data)
+        except OSError as e:
+            self.shram_row_failed(f"Could not save PDF: {e}")
+            return
+        self.shram_pdf_done()
+
+    def shram_pdf_done(self):
+        self.shram_pdf_saved = True
+        self.shram_dl_expected = False
+        self.shram_downloaded += 1
+        QTimer.singleShot(800, self.shram_next_download)
+
+    # ---------- தளம் நேரடி download ஆகக் கொடுத்தால் (blob க்குப் பதில்) ----------
+    def shram_on_download(self, download):
+        if not self.shram_dl_expected or self.shram_pdf_saved:
+            download.cancel()
+            return
+        self.shram_pdf_saved = True  # இரண்டு முறை save ஆவதைத் தடு
+        path = self.shram_unique_path(self.shram_dir, self.shram_base)
+        download.setDownloadDirectory(os.path.dirname(path))
+        download.setDownloadFileName(os.path.basename(path))
+        download.isFinishedChanged.connect(
+            lambda d=download: self.shram_on_download_finished(d))
+        download.accept()
+
+    def shram_on_download_finished(self, download):
+        if not self.shram_running:
+            return
+        if download.state() == QWebEngineDownloadRequest.DownloadCompleted:
+            self.shram_pdf_saved = False
+            self.shram_pdf_done()
+        else:
+            self.shram_pdf_saved = False
+            self.shram_row_failed("PDF download failed")
 
     def closeEvent(self, event):
         self.save_grid()
@@ -3197,6 +3699,9 @@ class VATWindow(QMainWindow):
 
     # ---------- download கையாளுதல் (தேவைப்பட்டால் மட்டும்) ----------
     def on_download_requested(self, download):
+        if self.shram_running:  # NEW: Shram Suvidha ஓடும்போது அதன் கையாளுதலுக்கு
+            self.shram_on_download(download)
+            return
         os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
         download.setDownloadDirectory(DOWNLOAD_DIR)
