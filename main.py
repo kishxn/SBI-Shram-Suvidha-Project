@@ -659,10 +659,6 @@ SHRAM_LOGIN_JS = r"""
                     return;
                 }
             }
-            if (tries2 > 60) {  // 60 x 0.5 வினாடி = 30 வினாடி
-                window.__shramStatus = 'code_timeout';
-                clearInterval(codeTimer);
-            }
         }, 500);
     }
 
@@ -836,10 +832,6 @@ LOGIN_JS = """
                     }
                     return;
                 }
-            }
-            if (tries2 > 60) {  // 60 x 0.5 வினாடி = 30 வினாடி
-                window.__vatStatus = 'code_timeout';
-                clearInterval(codeTimer);
             }
         }, 500);
     }
@@ -2111,7 +2103,7 @@ class VATWindow(QMainWindow):
             self.login_modal_seen = False
             QTimer.singleShot(500, self.check_login_result)
             return
-        if status in (None, "running", "waiting_code") and self.status_checks < 80:
+        if status == "waiting_code" or (status in (None, "running") and self.status_checks < 80):
             QTimer.singleShot(1000, self.check_status)
             return
 
@@ -3338,7 +3330,7 @@ class VATWindow(QMainWindow):
             self.shram_login_checks = 0
             QTimer.singleShot(500, self.shram_check_login_result)
             return
-        if status in (None, "running", "waiting_code") and self.shram_status_checks < 80:
+        if status == "waiting_code" or (status in (None, "running") and self.shram_status_checks < 80):
             QTimer.singleShot(1000, self.shram_check_status)
             return
 
