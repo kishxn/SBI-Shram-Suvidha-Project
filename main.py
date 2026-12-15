@@ -484,7 +484,17 @@ SHRAM_ACTION_JS = r"""
     document.body.click();   // திறந்திருக்கும் dropdown ஐ மூடு
     var f = findTable();
     if (!f) return 'no_table';
-    var tr = f.t.querySelectorAll('tbody tr')[%IDX%];
+    var rows = f.t.querySelectorAll('tbody tr');
+    var key = %KEY%;
+    var tr = null;
+    if (key) {
+        // LIN உள்ள வரிசையை உரை மூலம் கண்டுபிடி (Generate க்குப் பிறகு table மாறினாலும் சரியாக இருக்கும்)
+        for (var r = 0; r < rows.length; r++) {
+            var nt = norm(rows[r].textContent).replace(/[\s\-]+/g, '');
+            if (nt.indexOf(key) >= 0) { tr = rows[r]; break; }
+        }
+    }
+    if (!tr) tr = rows[%IDX%];
     if (!tr) return 'no_row';
     var btn = null;
     var bs = tr.querySelectorAll('button');
@@ -499,20 +509,70 @@ SHRAM_ACTION_JS = r"""
 })();
 """
 
-# Dropdown இல் %OPTION% (way1: "View Registration Application", way2: "Registration Certificate") ஐ click
+# Dropdown இல் %OPTION% (way1: "View Registration Application", way2: "Registration Certificate") ஐ click;
+# அது இல்லையென்றால் %ALT% (way2: "Generate Certificate") ஐ click
 SHRAM_ITEM_JS = r"""
 (function () {
-    var items = document.querySelectorAll('.dropdown-menu.show .dropdown-item, .dropdown-item');
-    for (var i = 0; i < items.length; i++) {
-        var el = items[i];
-        var txt = (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-        var vis = !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
-        if (vis && txt.indexOf(%OPTION%) >= 0) {
-            el.click();
-            return true;
+    var alt = %ALT%;
+    function norm(s) { return (s || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
+    function vis(el) {
+        return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+    }
+    function fire(el) {
+        ['mousedown', 'mouseup'].forEach(function (n) {
+            el.dispatchEvent(new MouseEvent(n, {bubbles: true, cancelable: true, view: window}));
+        });
+        el.click();
+    }
+    // dropdown / menu க்குள் (இல்லையெனில் பக்கம் முழுவதும்) உரை பொருந்தும் மிகச் சிறிய element
+    function find(target) {
+        if (!target) return null;
+        var best = null, bestLen = 1e9;
+        function consider(list) {
+            for (var i = 0; i < list.length; i++) {
+                var el = list[i];
+                if (!vis(el)) continue;
+                if (el.closest && el.closest('thead')) continue;
+                var tx = norm(el.textContent);
+                if (tx.indexOf(target) < 0) continue;
+                if (tx.length < bestLen) { best = el; bestLen = tx.length; }
+            }
+        }
+        var menus = document.querySelectorAll(
+            '.dropdown-menu, [role=menu], .popover, .dropdown-content');
+        for (var m = 0; m < menus.length; m++) consider(menus[m].querySelectorAll('*'));
+        if (!best) {
+            consider(document.querySelectorAll(
+                'a, button, [role=button], [role=menuitem], .dropdown-item, li'));
+        }
+        if (!best) return null;
+        return best.closest('a, button, [role=button], [role=menuitem], li') || best;
+    }
+
+    var el = find(%OPTION%);
+    if (el) { fire(el); return 'opt'; }
+    // விரும்பிய option இல்லையென்றால் மாற்று option (way2: "Generate Certificate")
+    var el2 = find(alt);
+    if (el2) { fire(el2); return 'alt'; }
+    return '';
+})();
+"""
+
+# Option கிடைக்காவிட்டால் தெரியும் dropdown உரைகளை status இல் காட்ட
+SHRAM_MENU_DIAG_JS = r"""
+(function () {
+    var out = [];
+    var menus = document.querySelectorAll('.dropdown-menu, [role=menu], .popover');
+    for (var i = 0; i < menus.length; i++) {
+        var m = menus[i];
+        if (!(m.offsetWidth || m.offsetHeight || m.getClientRects().length)) continue;
+        var kids = m.children.length ? m.children : [m];
+        for (var j = 0; j < kids.length; j++) {
+            var tx = (kids[j].textContent || '').replace(/\s+/g, ' ').trim();
+            if (tx) out.push(tx.substring(0, 40));
         }
     }
-    return false;
+    return out.length ? out.join(' | ') : 'no dropdown visible';
 })();
 """
 
@@ -1274,6 +1334,9 @@ class VATWindow(QMainWindow):
         self.shram_b64_total = 0       # NEW
         self.shram_b64_pos = 0         # NEW
         self.shram_regnos = []         # NEW: way2 இல் நகலெடுத்த Registration Number கள்
+        self.shram_generated = False   # NEW: way2 இல் "Generate Certificate" click ஆனதா
+        self.shram_gen_attempts = 0    # NEW
+        self.shram_regen_polls = 0     # NEW: table மீண்டும் தயாராகக் காத்திருக்கும் எண்ணிக்கை
         self.shram_size_done = False   # NEW: rows per page = 100 அமைக்கப்பட்டதா
         self.shram_session = None      # NEW: இப்போது login ஆகியிருக்கும் (USER ID, PASSWORD); இல்லையெனில் None
         self.shram_search_retry = False  # NEW: LIN கிடைக்காவிட்டால் ஒருமுறை மீண்டும் தேடு
@@ -3565,9 +3628,16 @@ class VATWindow(QMainWindow):
 
         self.shram_pdf_saved = False
         self.shram_dl_expected = True
+        self.shram_generated = False
+        self.shram_gen_attempts = 0
+        self.shram_regen_polls = 0
         self.shram_item_tries = 0
         self.shram_browser.page().runJavaScript(SHRAM_RESET_BLOB_JS)
+        self.shram_click_action()
+
+    def shram_click_action(self):
         script = (SHRAM_ACTION_JS.replace("%HELPER%", SHRAM_TBL_HELPER)
+                  .replace("%KEY%", json.dumps(self.shram_lin_key(self.shram_cell("LIN"))))
                   .replace("%IDX%", str(int(self.shram_cur["i"]))))
         self.shram_browser.page().runJavaScript(script, self.shram_on_action)
 
@@ -3590,6 +3660,11 @@ class VATWindow(QMainWindow):
             self.shram_stage = "reg_reload"
             self.shram_browser.setUrl(QUrl(SHRAM_REG_URL))
             return
+        if res in ("no_row", "no_button") and self.shram_regen_polls < 20:
+            # Table புதுப்பிக்கப்படுகிறது (loading): 1.5 வினாடி கழித்து மீண்டும் முயல்
+            self.shram_regen_polls += 1
+            QTimer.singleShot(1500, self.shram_regen_poll)
+            return
         self.shram_row_failed(f"Action button not found ({res})")
 
     def shram_click_item(self):
@@ -3598,11 +3673,21 @@ class VATWindow(QMainWindow):
         option = ("registration certificate"
                   if self.shram_cur and self.shram_cur.get("mode") == "way2"
                   else "view registration application")
-        script = SHRAM_ITEM_JS.replace("%OPTION%", json.dumps(option))
+        way2 = bool(self.shram_cur and self.shram_cur.get("mode") == "way2")
+        # way2: "Registration Certificate" இல்லையென்றால் "Generate Certificate" (ஒருமுறை மட்டும்)
+        alt = "generate certificate" if (way2 and not self.shram_generated) else ""
+        script = (SHRAM_ITEM_JS.replace("%OPTION%", json.dumps(option))
+                  .replace("%ALT%", json.dumps(alt)))
         self.shram_browser.page().runJavaScript(script, self.shram_on_item)
 
     def shram_on_item(self, ok):
         if not self.shram_running:
+            return
+        if ok == "alt":
+            # "Generate Certificate" click ஆனது: process முடிந்ததும் Registration Certificate மூலம் download
+            self.shram_generated = True
+            self.shram_gen_attempts = 0
+            QTimer.singleShot(4000, self.shram_after_generate)
             return
         if ok:
             self.shram_blob_polls = 0
@@ -3610,11 +3695,76 @@ class VATWindow(QMainWindow):
         elif self.shram_item_tries < 8:
             self.shram_item_tries += 1
             QTimer.singleShot(500, self.shram_click_item)
+        elif self.shram_generated and self.shram_gen_attempts < 10:
+            # Certificate இன்னும் தயாராகவில்லை: 3 வினாடி கழித்து மீண்டும் முயல் (10 முறை வரை)
+            self.shram_gen_attempts += 1
+            QTimer.singleShot(3000, self.shram_after_generate)
         else:
             way2 = self.shram_cur and self.shram_cur.get("mode") == "way2"
-            self.shram_row_failed(
-                "Registration Certificate option not found" if way2
-                else "View Registration Application option not found")
+            if way2 and self.shram_generated:
+                msg = "Registration Certificate not available after Generate Certificate"
+            elif way2:
+                msg = "Registration Certificate / Generate Certificate option not found"
+            else:
+                msg = "View Registration Application option not found"
+            # தெரியும் dropdown உரைகளையும் சேர்த்து status இல் காட்டு (சரிசெய்ய உதவும்)
+            self.shram_browser.page().runJavaScript(
+                SHRAM_MENU_DIAG_JS,
+                lambda d: self.shram_row_failed(f"{msg} [menu: {str(d or '')[:120]}]"))
+
+    def shram_after_generate(self):
+        # Generate Certificate க்குப் பிறகு table மீண்டும் வரையப்படும்: தயாராகும் வரை காத்திரு
+        if not self.shram_running:
+            return
+        self.shram_item_tries = 0
+        self.shram_regen_polls = 0
+        self.shram_regen_poll()
+
+    def shram_regen_poll(self):
+        if not self.shram_running:
+            return
+        # Refresh ஆனால் rows per page 10 ஆக மாறியிருக்கலாம்: மீண்டும் 100 அமை
+        self.shram_browser.page().runJavaScript(
+            SHRAM_SIZE_JS, self.shram_regen_after_size)
+
+    def shram_regen_after_size(self, res):
+        if not self.shram_running:
+            return
+        QTimer.singleShot(2000 if res == "changed" else 100, self.shram_regen_read)
+
+    def shram_regen_read(self):
+        if not self.shram_running:
+            return
+        script = SHRAM_TABLE_JS.replace("%HELPER%", SHRAM_TBL_HELPER)
+        self.shram_browser.page().runJavaScript(script, self.shram_on_regen_table)
+
+    def shram_on_regen_table(self, raw):
+        if not self.shram_running:
+            return
+        try:
+            res = json.loads(raw) if raw else {}
+        except ValueError:
+            res = {}
+        key = self.shram_lin_key(self.shram_cell("LIN"))
+        match = None
+        for r in res.get("rows") or []:
+            if key and key in self.shram_lin_key(r.get("txt", "")):
+                match = r
+                break
+        if match is None:
+            # Table இன்னும் வரவில்லை / loading: மீண்டும் முயல் (20 x 1.5 வினாடி)
+            if self.shram_regen_polls < 20:
+                self.shram_regen_polls += 1
+                QTimer.singleShot(1500, self.shram_regen_poll)
+            else:
+                self.shram_row_failed("LIN row not found after the table refresh")
+            return
+        self.shram_cur["i"] = match["i"]
+        if match.get("reg"):
+            self.shram_cur["reg"] = match["reg"]
+            self.shram_save_regno(match["reg"])
+        # Action ஐ மீண்டும் click -> Registration Certificate ஐத் தேடு
+        self.shram_click_action()
 
     # ---------- PDF (blob) ஐப் பிடித்து save ----------
     def shram_poll_blob(self):
