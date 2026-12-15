@@ -3579,6 +3579,19 @@ class VATWindow(QMainWindow):
         s = re.sub(r"\s+", " ", s).strip().strip(".").strip()
         return s[:100].strip() or default
 
+    def shram_pdf_base(self, name):
+        # "SBI HLC TIRUVANNAMALAI BR - 65215"  ->  "65215-SBI HLC TIRUVANNAMALAI BR"
+        #   கடைசியில் வரும் எண் = brcode ; அதற்கு முன் உள்ளது = brname (symbols நீக்கப்படும்)
+        name = re.sub(r"\s+", " ", name or "").strip()
+        m = re.search(r"(\d+)\s*$", name)
+        if m:
+            code = m.group(1)
+            brname = re.sub(r"[^\w\s]|_", "", name[:m.start()])
+            brname = re.sub(r"\s+", " ", brname).strip()
+            return f"{code}-{brname}"[:120].strip() if brname else code
+        # கடைசியில் எண் இல்லையென்றால் முழு பெயரையே (தவறான எழுத்துகள் நீக்கி) பயன்படுத்து
+        return self.shram_safe_name(name, "Unnamed")
+
     @staticmethod
     def shram_unique_path(folder, base):
         # பெயர்.pdf இருந்தால் பெயர்_1.pdf, பெயர்_2.pdf ...
@@ -3618,8 +3631,7 @@ class VATWindow(QMainWindow):
         parts = [self.shram_safe_name(self.shram_cell(c), "_")
                  for c in ("CIRCLE", "MODULE", "REGION")]
         self.shram_dir = os.path.join(SHRAM_OUTPUT_DIR, *parts)
-        self.shram_base = self.shram_safe_name(
-            self.shram_cur.get("name", ""), "Unnamed")
+        self.shram_base = self.shram_pdf_base(self.shram_cur.get("name", ""))
         try:
             os.makedirs(self.shram_dir, exist_ok=True)
         except OSError as e:
