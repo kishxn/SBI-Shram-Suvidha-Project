@@ -293,6 +293,187 @@ SHRAM_COLUMNS = [
 # LIN வடிவம்: 3-7325-6528-7 (எண்கள் மற்றும் - மட்டும்)  # NEW
 LIN_PATTERN = re.compile(r"[0-9]-[0-9]{4}-[0-9]{4}-[0-9]")
 
+# ---------- Shram Suvidha process  # NEW ----------
+SHRAM_LOGIN_URL = "https://shramsuvidha.gov.in/login"
+SHRAM_REG_URL = "https://shramsuvidha.gov.in/registrationOsh"
+# HTML பக்கத்தில் வரும் செய்தி: 3 முறை மீண்டும் முயற்சி
+SHRAM_RETRY_ERRORS = ("username is required", "password is required",
+                      "captcha is required")
+# Popup இல் வரும் செய்தி: status இல் எழுதி வெளியேறு (retry இல்லை)
+SHRAM_STOP_ERRORS = ("invalid username or password", "user not found")
+
+# 1) Logout: <button class="dropdown-item ...">Logout</button> (user avatar dropdown க்குள்)
+#    திரும்ப: "clicked" = Logout click ஆனது, "opened" = dropdown திறக்கப்பட்டது (மீண்டும் முயற்சி),
+#             "none" = login ஆகவில்லை / Logout இல்லை
+SHRAM_LOGOUT_JS = """
+(function () {
+    function findLogout() {
+        var r = document.evaluate(
+            "//button[contains(text(), 'Logout')] | //a[contains(text(), 'Logout')]",
+            document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
+        var el = r.singleNodeValue;
+        if (!el) {
+            var items = document.querySelectorAll('button, a');
+            for (var i = 0; i < items.length; i++) {
+                if ((items[i].textContent || '').trim().toLowerCase() === 'logout') {
+                    el = items[i];
+                    break;
+                }
+            }
+        }
+        return el;
+    }
+
+    var el = findLogout();
+    if (el) {
+        el.click();
+        return 'clicked';
+    }
+
+    // Dropdown மூடியிருந்தால் avatar ஐ click செய்து திற
+    var av = document.querySelector('.avatar img, .avatar-img, .avatar');
+    var toggle = av ? av.closest('a, button') : null;
+    if (toggle) {
+        toggle.click();
+        return 'opened';
+    }
+    return 'none';
+})();
+"""
+
+# 2-5) radio2 click -> username -> password -> 6 எழுத்து/எண் captcha வரை காத்திரு -> Submit
+SHRAM_LOGIN_JS = r"""
+(function (uid, pwd) {
+    window.__shramStatus = 'running';
+
+    function visible(el) {
+        return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+    }
+    function setVal(el, v) {
+        var setter = Object.getOwnPropertyDescriptor(
+            HTMLInputElement.prototype, 'value').set;
+        setter.call(el, v);
+        el.dispatchEvent(new Event('input', {bubbles: true}));
+        el.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+    function q(sel) {
+        var els = document.querySelectorAll(sel);
+        for (var i = 0; i < els.length; i++) {
+            if (visible(els[i])) return els[i];
+        }
+        return null;
+    }
+    function clickSubmit() {
+        var items = document.querySelectorAll('button, input[type=submit]');
+        for (var i = 0; i < items.length; i++) {
+            var el = items[i];
+            var txt = (el.innerText || el.value || '').trim().toLowerCase();
+            if (txt === 'submit' && visible(el)) {
+                el.click();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function waitCaptcha() {
+        var tries2 = 0;
+        var codeTimer = setInterval(function () {
+            tries2++;
+            var c = q('input[placeholder="Enter Captcha"]');
+            if (c) {
+                if (!c.__shramFocused) {
+                    c.click();
+                    c.focus();
+                    c.__shramFocused = true;
+                }
+                if (/^[A-Za-z0-9]{6}$/.test((c.value || '').trim())) {
+                    clearInterval(codeTimer);
+                    if (clickSubmit()) {
+                        window.__shramStatus = 'done';
+                    } else {
+                        window.__shramStatus = 'submit_not_found';
+                    }
+                    return;
+                }
+            }
+            if (tries2 > 60) {  // 60 x 0.5 வினாடி = 30 வினாடி
+                window.__shramStatus = 'code_timeout';
+                clearInterval(codeTimer);
+            }
+        }, 500);
+    }
+
+    var tries = 0;
+    var radioDone = false;
+    var timer = setInterval(function () {
+        tries++;
+        var radio = document.getElementById('radio2');
+        var u = q('input[name="email"]');
+        var p = q('input[name="password"]');
+
+        // radio2 ஐ முதலில் click செய்; அடுத்த சுற்றில் புலங்களை நிரப்பு
+        if (radio && !radioDone) {
+            radio.click();
+            if (!radio.checked) {
+                radio.checked = true;
+                radio.dispatchEvent(new Event('change', {bubbles: true}));
+            }
+            radioDone = true;
+            return;
+        }
+        if (radioDone && u && p) {
+            setVal(u, uid);
+            setVal(p, pwd);
+            window.__shramStatus = 'waiting_code';
+            clearInterval(timer);
+            waitCaptcha();
+            return;
+        }
+        if (tries > 60) {  // 30 வினாடி
+            window.__shramStatus = 'timeout';
+            clearInterval(timer);
+        }
+    }, 500);
+})(%UID%, %PWD%);
+"""
+
+# Captcha புலத்தை focus செய்ய
+SHRAM_FOCUS_JS = """
+(function () {
+    var els = document.querySelectorAll('input[placeholder="Enter Captcha"]');
+    for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        if (el.offsetWidth || el.offsetHeight || el.getClientRects().length) {
+            if (document.activeElement !== el) {
+                el.scrollIntoView({block: 'center'});
+                el.focus();
+            }
+            return true;
+        }
+    }
+    return false;
+})();
+"""
+
+# Submit க்குப் பிறகு: error செய்தி (HTML / popup) மற்றும் தற்போதைய URL
+SHRAM_RESULT_JS = """
+(function () {
+    var out = {err: '', url: location.href};
+    var phrases = %PHRASES%;
+    var txt = (document.body.innerText || '');
+    var low = txt.toLowerCase();
+    for (var i = 0; i < phrases.length; i++) {
+        var k = low.indexOf(phrases[i]);
+        if (k >= 0) {
+            out.err = txt.substr(k, phrases[i].length);
+            break;
+        }
+    }
+    return JSON.stringify(out);
+})();
+"""
+
 # Excel active sheet இல் இந்த columns மட்டுமே இருக்க வேண்டும்
 EXCEL_COLUMNS = [
     "Sn", "Handle person", "Branch Code", "Branch Name", "TIN", "User id",
@@ -856,6 +1037,19 @@ class VATWindow(QMainWindow):
         self.shram_csv_path = ""       # NEW
         self.shram_csv_watch = False   # NEW: Open CSV click ஆன பிறகு True
         self.shram_csv_mtime = 0       # NEW
+        self.shram_loop_mode = False   # NEW
+        self.shram_loop_rows = []      # NEW
+        self.shram_grid_row = -1       # NEW
+        self.shram_running = False     # NEW: ஒரு row இன் process ஓடுகிறதா
+        self.shram_token = 0           # NEW: பழைய timer களைத் தவிர்க்க
+        self.shram_stage = None        # NEW: prelogout / login_page / reg_page
+        self.shram_pending = None      # NEW: (user id, password) - login page load ஆகும் வரை
+        self.shram_creds = None        # NEW
+        self.shram_retry = 0           # NEW: "... is required" retry எண்ணிக்கை
+        self.shram_load_fails = 0      # NEW
+        self.shram_status_checks = 0   # NEW
+        self.shram_login_checks = 0    # NEW
+        self.shram_last_status = None  # NEW
 
         self.stack = QStackedWidget()
         self.stack.setObjectName("RootCanvas")
@@ -1189,6 +1383,10 @@ class VATWindow(QMainWindow):
         btn_load.clicked.connect(self.on_load_shram_excel)
         btn_open_csv.clicked.connect(self.open_shram_csv)
         btn_open_output.clicked.connect(self.open_shram_output)
+        self.shram_btn_go = btn_single
+        self.shram_btn_loop = btn_loop
+        btn_single.clicked.connect(self.shram_on_go_clicked)
+        btn_loop.clicked.connect(self.shram_start_loop)
         btn_plus.clicked.connect(lambda: self.change_shram_font(FONT_STEP))
         btn_minus.clicked.connect(lambda: self.change_shram_font(-FONT_STEP))
 
@@ -1243,6 +1441,7 @@ class VATWindow(QMainWindow):
 
         self.shram_browser = QWebEngineView()
         self.shram_browser.setUrl(QUrl("about:blank"))
+        self.shram_browser.loadFinished.connect(self.on_shram_load_finished)  # NEW
         wv_layout.addWidget(self.shram_browser)
 
         self.shram_bottom_layout.addWidget(self.shram_webview_card, stretch=1)
@@ -2537,6 +2736,9 @@ class VATWindow(QMainWindow):
             return 0
 
     def open_shram_csv(self):
+        if self.shram_loop_mode:
+            QMessageBox.warning(self, "Shram Suvidha", "Please wait until the loop completes")
+            return
         if not self.shram_csv_path or not os.path.isfile(self.shram_csv_path):
             QMessageBox.warning(
                 self, "Shram Suvidha", "Please load an Excel / CSV file first")
@@ -2547,7 +2749,7 @@ class VATWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(self.shram_csv_path))
 
     def reload_edited_shram_csv(self):
-        if not self.shram_csv_watch:
+        if not self.shram_csv_watch or self.shram_loop_mode:
             return
         m = self.shram_file_mtime()
         if m == self.shram_csv_mtime:
@@ -2589,6 +2791,309 @@ class VATWindow(QMainWindow):
         self.shram_csv_path = path
         self.shram_lbl_csv.setText("Loaded File Name : " + os.path.basename(path))
         self.fill_shram_grid(data)
+
+    # ==================================================================
+    # SHRAM SUVIDHA: Single / Loop process  # NEW
+    # ==================================================================
+    def shram_set_status(self, text):
+        row = self.shram_grid_row
+        if row < 0 or row >= self.shram_grid.rowCount():
+            return
+        col = SHRAM_COLUMNS.index("STATUS")
+        self.shram_grid.setItem(row, col, QTableWidgetItem(text))
+        self.shram_grid.resizeColumnToContents(col)
+        self.fit_shram_table_width()
+
+    def shram_enable_go(self):
+        # Loop ஓடும்போது buttons இயங்காமல் இருக்கும்
+        if self.shram_loop_mode:
+            return
+        self.shram_btn_go.setEnabled(True)
+        self.shram_btn_loop.setEnabled(True)
+        self.shram_work_combo.setEnabled(True)
+
+    def shram_is_done(self, row):
+        # இறுதிப் படி முடிந்தபின் STATUS "Done ..." என்று எழுதப்படும் (பின்னர் சேர்க்கப்படும்)
+        item = self.shram_grid.item(row, SHRAM_COLUMNS.index("STATUS"))
+        return bool(item and re.match(r"\s*Done\b", item.text(), re.I))
+
+    def shram_fail(self, text, critical=False):
+        # தனி run: message box. Loop: STATUS cell இல் எழுதி அடுத்த row க்குப் போ
+        self.shram_running = False
+        if not self.shram_loop_mode:
+            self.shram_enable_go()
+            box = QMessageBox.critical if critical else QMessageBox.warning
+            box(self, "Shram Suvidha", text)
+            return
+        self.shram_set_status(text)
+        self.save_shram_grid()
+        QTimer.singleShot(1000, self.shram_loop_next)
+
+    # ---------- Single ----------
+    def shram_on_go_clicked(self):
+        if self.shram_grid.rowCount() == 0:
+            QMessageBox.warning(
+                self, "Shram Suvidha", "Please load an Excel / CSV file first")
+            return
+        row = self.shram_grid.currentRow()
+        if row >= 0 and self.shram_is_done(row):
+            QMessageBox.information(
+                self, "Shram Suvidha", "This row is already done. Skipped.")
+            return
+        self.shram_retry = 0
+        self.shram_on_go()
+
+    # ---------- Loop ----------
+    def shram_start_loop(self):
+        if self.shram_grid.rowCount() == 0:
+            QMessageBox.warning(
+                self, "Shram Suvidha", "Please load an Excel / CSV file first")
+            return
+        self.shram_loop_mode = True
+        self.shram_loop_rows = list(range(self.shram_grid.rowCount()))
+        self.shram_btn_go.setEnabled(False)
+        self.shram_btn_loop.setEnabled(False)
+        self.shram_work_combo.setEnabled(False)
+        self.shram_loop_next()
+
+    def shram_loop_next(self):
+        if not self.shram_loop_mode:
+            return
+        row = None
+        while self.shram_loop_rows:
+            r = self.shram_loop_rows.pop(0)
+            if not self.shram_is_done(r):
+                row = r
+                break
+        if row is None:
+            self.shram_loop_mode = False
+            self.shram_enable_go()
+            self.setWindowTitle("Shram Suvidha - Loop completed")
+            QMessageBox.information(self, "Shram Suvidha", "Completed")
+            return
+
+        self.setWindowTitle(
+            f"Shram Suvidha - Loop {row + 1} / {self.shram_grid.rowCount()}")
+        self.shram_grid.setCurrentCell(row, 0)
+        self.shram_grid.selectRow(row)
+        self.shram_grid_row = row
+        self.shram_retry = 0
+        self.shram_on_go()
+
+    # ---------- ஒரு row இன் process தொடக்கம் ----------
+    def shram_on_go(self):
+        row = self.shram_grid.currentRow()
+        if row < 0:
+            self.shram_fail("Select Any One Row First")
+            return
+
+        def val(col):
+            item = self.shram_grid.item(row, SHRAM_COLUMNS.index(col))
+            return item.text().strip() if item else ""
+
+        user_id = val("USER ID")
+        password = val("PASSWORD")
+        if not (user_id and password):
+            self.shram_fail("Enter ID and Password")
+            return
+
+        self.shram_grid_row = row
+        self.shram_creds = (user_id, password)
+        self.shram_token += 1
+        self.shram_running = True
+        self.shram_pending = None
+        self.shram_btn_go.setEnabled(False)
+        self.shram_btn_loop.setEnabled(False)
+
+        # 1) முதலில் Logout (ஏற்கனவே login இருந்தால்); பிறகு login page
+        self.shram_stage = "prelogout"
+        tok = self.shram_token
+        self.shram_browser.page().runJavaScript(
+            SHRAM_LOGOUT_JS, lambda res: self.shram_on_prelogout(tok, res, 1))
+
+    def shram_on_prelogout(self, tok, res, attempt):
+        if tok != self.shram_token or not self.shram_running:
+            return
+        if res == "opened" and attempt == 1:
+            # Dropdown திறந்தது -> 0.6 வினாடி கழித்து Logout ஐத் தேடி click
+            QTimer.singleShot(600, lambda: self.shram_browser.page().runJavaScript(
+                SHRAM_LOGOUT_JS,
+                lambda r2: self.shram_on_prelogout(tok, r2, 2)))
+            return
+        # Logout click ஆனால் பக்கம் மாற நேரம் கொடு
+        QTimer.singleShot(2500 if res == "clicked" else 300,
+                          lambda: self.shram_open_login(tok))
+
+    def shram_open_login(self, tok):
+        if tok != self.shram_token or not self.shram_running:
+            return
+        self.shram_pending = self.shram_creds
+        self.shram_load_fails = 0
+        self.shram_stage = "login_page"
+        self.shram_browser.setUrl(QUrl(SHRAM_LOGIN_URL))
+        QTimer.singleShot(45000, lambda: self.shram_login_watchdog(tok))
+
+    def shram_login_watchdog(self, tok):
+        # 45 வினாடியில் login page load ஆகவில்லை என்றால்
+        if (tok == self.shram_token and self.shram_running
+                and self.shram_pending is not None):
+            self.shram_pending = None
+            self.shram_fail("Page failed to load", critical=True)
+
+    # ---------- page load ஆன பிறகு ----------
+    def on_shram_load_finished(self, ok):
+        if self.shram_stage == "reg_page":
+            self.shram_stage = None
+            tok = self.shram_token
+            QTimer.singleShot(1500, lambda: self.shram_check_registration_page(tok))
+            return
+
+        if self.shram_pending is None or not self.shram_running:
+            return
+        if not ok:
+            # setUrl மாறும்போது பழைய load இன் failure வரலாம்: 2 முறை பார்த்தபின் மட்டும் fail
+            self.shram_load_fails += 1
+            if self.shram_load_fails >= 2:
+                self.shram_pending = None
+                self.shram_fail("Page failed to load", critical=True)
+            return
+
+        user_id, password = self.shram_pending
+        self.shram_pending = None
+        self.shram_stage = None
+
+        script = (SHRAM_LOGIN_JS
+                  .replace("%UID%", json.dumps(user_id))
+                  .replace("%PWD%", json.dumps(password)))
+        self.shram_browser.page().runJavaScript(script)
+
+        self.shram_status_checks = 0
+        self.shram_last_status = None
+        QTimer.singleShot(1000, self.shram_check_status)
+
+    def shram_check_status(self):
+        if not self.shram_running:
+            return
+        self.shram_browser.page().runJavaScript(
+            "window.__shramStatus", self.shram_on_status)
+
+    def shram_focus_captcha(self):
+        self.shram_browser.setFocus()
+        self.shram_browser.page().runJavaScript(SHRAM_FOCUS_JS)
+
+    def shram_on_status(self, status):
+        if not self.shram_running:
+            return
+        self.shram_status_checks += 1
+        if status == "waiting_code":
+            self.shram_last_status = "waiting_code"
+            self.shram_focus_captcha()
+        elif self.shram_last_status == "waiting_code" and status in (None, ""):
+            # Submit க்குப் பிறகு பக்கம் reload ஆனது -> login முடிவைச் சரிபார்
+            self.shram_last_status = None
+            self.shram_login_checks = 0
+            QTimer.singleShot(500, self.shram_check_login_result)
+            return
+        if status in (None, "running", "waiting_code") and self.shram_status_checks < 80:
+            QTimer.singleShot(1000, self.shram_check_status)
+            return
+
+        if status == "done":
+            self.shram_login_checks = 0
+            QTimer.singleShot(300, self.shram_check_login_result)
+            return
+
+        if status == "code_timeout":
+            self.shram_fail("Captcha was not entered within 30 seconds")
+        elif status == "submit_not_found":
+            self.shram_fail("Submit button not found")
+        else:
+            self.shram_fail(
+                "Could not fill username/password "
+                f"(status: {status})")
+
+    # ---------- Submit க்குப் பிறகு: error / success கண்காணிப்பு ----------
+    def shram_check_login_result(self):
+        if not self.shram_running:
+            return
+        script = SHRAM_RESULT_JS.replace(
+            "%PHRASES%",
+            json.dumps(list(SHRAM_STOP_ERRORS + SHRAM_RETRY_ERRORS)))
+        self.shram_browser.page().runJavaScript(script, self.shram_on_login_result)
+
+    def shram_on_login_result(self, raw):
+        if not self.shram_running:
+            return
+        self.shram_login_checks += 1
+        try:
+            res = json.loads(raw) if raw else {}
+        except ValueError:
+            res = {}
+
+        if res.get("err"):
+            self.shram_on_login_error(res["err"])
+            return
+
+        url = (res.get("url") or "").lower()
+        if url and "/login" not in url:
+            # Login வெற்றி -> 6) registrationOsh பக்கம்
+            QTimer.singleShot(1000, self.shram_open_registration)
+            return
+
+        if self.shram_login_checks < 34:  # 34 x 0.3 வினாடி = சுமார் 10 வினாடி
+            QTimer.singleShot(300, self.shram_check_login_result)
+            return
+        self.shram_on_login_error("Login failed")
+
+    def shram_on_login_error(self, msg):
+        low = msg.lower()
+        # "... is required": 3 முறை வரை மீண்டும் முயற்சி
+        if any(e in low for e in SHRAM_RETRY_ERRORS) and self.shram_retry < 3:
+            self.shram_retry += 1
+            self.shram_running = False
+            self.shram_set_status(f"{msg} (retry {self.shram_retry})")
+            self.save_shram_grid()
+            QTimer.singleShot(1500, self.shram_on_go)  # அதே row ஐ மீண்டும் முயற்சி
+            return
+        # "Invalid Username or Password" / "User not found" / retry முடிந்தது
+        self.shram_running = False
+        self.shram_set_status(msg)
+        self.save_shram_grid()
+        if self.shram_loop_mode:
+            QTimer.singleShot(1000, self.shram_loop_next)
+        else:
+            self.shram_enable_go()
+
+    # ---------- 6) registrationOsh ----------
+    def shram_open_registration(self):
+        if not self.shram_running:
+            return
+        self.shram_stage = "reg_page"
+        self.shram_browser.setUrl(QUrl(SHRAM_REG_URL))
+
+    def shram_check_registration_page(self, tok):
+        if tok != self.shram_token or not self.shram_running:
+            return
+        self.shram_browser.page().runJavaScript(
+            "location.href", self.shram_on_registration_page)
+
+    def shram_on_registration_page(self, url):
+        if not self.shram_running:
+            return
+        if not url or "/login" in str(url).lower():
+            self.shram_fail("Could not open the registration page")
+            return
+
+        # ---- அடுத்த படிகள் இங்கே சேர்க்கப்படும் ----
+        self.shram_set_status("Registration page opened")
+        self.save_shram_grid()
+        self.shram_running = False
+        if self.shram_loop_mode:
+            # அடுத்த row இன் படி 1 (Logout) தானாகவே logout செய்யும்
+            QTimer.singleShot(1000, self.shram_loop_next)
+        else:
+            self.shram_enable_go()
+            QMessageBox.information(self, "Shram Suvidha", "Completed")
 
     def closeEvent(self, event):
         self.save_grid()
