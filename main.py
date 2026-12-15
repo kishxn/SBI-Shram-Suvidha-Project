@@ -448,10 +448,32 @@ SHRAM_TABLE_JS = r"""
         out.rows.push({
             i: i,
             reg: (cells[out.regIdx].textContent || '').trim(),
-            name: (cells[out.nameIdx].textContent || '').replace(/\s+/g, ' ').trim()
+            name: (cells[out.nameIdx].textContent || '').replace(/\s+/g, ' ').trim(),
+            txt: (rows[i].textContent || '').replace(/\s+/g, ' ').trim().substring(0, 3000)
         });
     }
     return JSON.stringify(out);
+})();
+"""
+
+# Table இன் "rows per page" select ஐ 100 ஆக மாற்று (10/20/50/100)
+SHRAM_SIZE_JS = r"""
+(function () {
+    var sels = document.querySelectorAll('select');
+    for (var i = 0; i < sels.length; i++) {
+        var vals = [];
+        for (var j = 0; j < sels[i].options.length; j++) vals.push(sels[i].options[j].value);
+        if (vals.indexOf('100') >= 0 && vals.indexOf('10') >= 0) {
+            if (sels[i].value === '100') return 'already';
+            var setter = Object.getOwnPropertyDescriptor(
+                HTMLSelectElement.prototype, 'value').set;
+            setter.call(sels[i], '100');
+            sels[i].dispatchEvent(new Event('input', {bubbles: true}));
+            sels[i].dispatchEvent(new Event('change', {bubbles: true}));
+            return 'changed';
+        }
+    }
+    return 'none';
 })();
 """
 
@@ -1252,6 +1274,8 @@ class VATWindow(QMainWindow):
         self.shram_b64_total = 0       # NEW
         self.shram_b64_pos = 0         # NEW
         self.shram_regnos = []         # NEW: way2 இல் நகலெடுத்த Registration Number கள்
+        self.shram_size_done = False   # NEW: rows per page = 100 அமைக்கப்பட்டதா
+        self.shram_search_retry = False  # NEW: LIN கிடைக்காவிட்டால் ஒருமுறை மீண்டும் தேடு
 
         self.stack = QStackedWidget()
         self.stack.setObjectName("RootCanvas")
@@ -3334,6 +3358,8 @@ class VATWindow(QMainWindow):
             return
         self.shram_resume = resume
         self.shram_table_polls = 0
+        self.shram_size_done = False
+        self.shram_search_retry = False
         if not resume:
             self.shram_reloaded = False
             self.shram_downloaded = 0
@@ -3361,6 +3387,12 @@ class VATWindow(QMainWindow):
         rows = res.get("rows") or []
 
         if res.get("found") and rows:
+            if not self.shram_size_done:
+                # முதலில் rows per page = 100; பிறகு தேடலைத் தொடங்கு
+                self.shram_size_done = True
+                self.shram_browser.page().runJavaScript(
+                    SHRAM_SIZE_JS, self.shram_on_size)
+                return
             if self.shram_resume:
                 self.shram_resume = False
                 QTimer.singleShot(500, self.shram_next_download)
@@ -3383,16 +3415,46 @@ class VATWindow(QMainWindow):
             return
         self.shram_finish_row("Records Not Found")
 
+    @staticmethod
+    def shram_lin_key(s):
+        # LIN ஒப்பீடு: இடைவெளி, "-" நீக்கி சிறிய எழுத்தில்
+        return re.sub(r"[\s\-]+", "", s or "").lower()
+
+    def shram_on_size(self, res):
+        if not self.shram_running:
+            return
+        # "changed": table மீண்டும் வரைய நேரம் கொடு
+        QTimer.singleShot(2000 if res == "changed" else 300, self.shram_poll_table)
+
     def shram_process_rows(self, rows):
         self.shram_rows = rows
-        # Registration Number காலி (அல்லது "-") = way1 : View Registration Application
-        # Registration Number உள்ளது          = way2 : Registration Certificate
-        self.shram_todo = []
+
+        # form table இன் இந்த row இன் LIN ஐ website table இல் தேடு
+        lin = self.shram_cell("LIN")
+        key = self.shram_lin_key(lin)
+        if not key:
+            self.shram_finish_row("LIN is empty")
+            return
+        match = None
         for r in rows:
-            r = dict(r)
-            empty = re.fullmatch(r"[\s\-]*", r.get("reg", "")) is not None
-            r["mode"] = "way1" if empty else "way2"
-            self.shram_todo.append(r)
+            if key in self.shram_lin_key(r.get("txt", "")):
+                match = dict(r)
+                break
+        if match is None:
+            if not self.shram_search_retry:
+                # table இன்னும் புதுப்பிக்கப்படாமல் இருக்கலாம்: ஒருமுறை மீண்டும் படித்துத் தேடு
+                self.shram_search_retry = True
+                QTimer.singleShot(2000, self.shram_poll_table)
+                return
+            self.shram_finish_row(f"LIN not found in table ({lin})")
+            return
+
+        # 1 row = 1 Action button:
+        #   Registration Number காலி (அல்லது "-") = way1 : View Registration Application
+        #   Registration Number உள்ளது          = way2 : Registration Certificate
+        empty = re.fullmatch(r"[\s\-]*", match.get("reg", "")) is not None
+        match["mode"] = "way1" if empty else "way2"
+        self.shram_todo = [match]
         self.shram_skipped = 0
         self.shram_pos = 0
         self.shram_next_download()
