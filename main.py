@@ -4095,8 +4095,10 @@ class VATWindow(QMainWindow):
     def pdf_name(self):
         # Folder இல் ஏற்கனவே உள்ள கோப்புகளைப் பார்; replace ஆகாமல் (மிகப்பெரிய எண் + 1) இல் புதிய கோப்பு
         # "பெயர்.pdf" = 0, "பெயர்_1.pdf" = 1, "பெயர்_2.pdf" = 2 ...
+        sfx = "_AO" if self.current_work == "Payment Details" else ""
         pat = re.compile(
-            r"^" + re.escape(self.base_name) + r"(?:_(\d+))?\.pdf$", re.I)
+            r"^" + re.escape(self.base_name) + r"(?:_(\d+))?"
+            + re.escape(sfx) + r"\.pdf$", re.I)
         nums = []
         try:
             for f in os.listdir(self.pdf_dir()):
@@ -4108,9 +4110,9 @@ class VATWindow(QMainWindow):
         if not nums:
             # எதுவும் இல்லை: ஒன்று மட்டும் என்றால் எண் இல்லை, பல என்றால் _1 இலிருந்து
             if self.total_count > 1:
-                return f"{self.base_name}_1.pdf"
-            return f"{self.base_name}.pdf"
-        return f"{self.base_name}_{max(nums) + 1}.pdf"
+                return f"{self.base_name}_1{sfx}.pdf"
+            return f"{self.base_name}{sfx}.pdf"
+        return f"{self.base_name}_{max(nums) + 1}{sfx}.pdf"
 
     def save_challan_pdf(self):
         os.makedirs(self.pdf_dir(), exist_ok=True)
