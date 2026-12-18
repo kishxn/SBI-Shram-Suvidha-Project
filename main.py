@@ -753,7 +753,7 @@ EXCEL_COLUMNS = [
     "Sn", "Handle person", "Branch Code", "Branch Name", "TIN", "User id",
     "Password", "Transaction Start Date", "Transaction End Date", "FY",
     "Returns Download Status", "Challan Download Status",
-    "Payment Details Status",
+    "AO Details",
 ]
 
 # Browser க்குள் ஓடும் JavaScript. %UID% / %PWD% பின்னர் மாற்றப்படும்
@@ -1069,16 +1069,17 @@ FONT_MIN = 6
 FONT_MAX = 40
 
 # Table இல் "Date" column இன் தேதி மற்றும் Order No. ஐப் படிக்க
-ROWS_JS = """
+ROWS_JS = r"""
 (function () {
     var tables = document.querySelectorAll('table');
     for (var t = 0; t < tables.length; t++) {
         var hs = tables[t].querySelectorAll('thead th, thead td');
-        var dIdx = -1, oIdx = -1;
+        var dIdx = -1, oIdx = -1, uIdx = -1;
         for (var i = 0; i < hs.length; i++) {
-            var h = hs[i].textContent.replace(/\\s+/g, ' ').trim().toLowerCase();
+            var h = hs[i].textContent.replace(/\s+/g, ' ').trim().toLowerCase();
             if (h === 'date') dIdx = i;
             if (h.indexOf('order no') === 0) oIdx = i;
+            if (h.indexOf('urn') === 0 && uIdx < 0) uIdx = i;
         }
         if (dIdx < 0) continue;
         var rows = tables[t].querySelectorAll('tbody tr');
@@ -1086,16 +1087,34 @@ ROWS_JS = """
         for (var r = 0; r < rows.length; r++) {
             var tds = rows[r].querySelectorAll('td');
             if (tds.length <= dIdx) continue;
-            var txt = tds[dIdx].textContent.replace(/\\s+/g, '');
-            var m = txt.match(/^(\\d{2})-(\\d{2})-(\\d{4})$/);
+            var txt = tds[dIdx].textContent.replace(/\s+/g, '');
+            var m = txt.match(/^(\d{2})-(\d{2})-(\d{4})$/);
             if (!m) continue;
+            var href = '';
+            var links = rows[r].querySelectorAll('a');
+            for (var k = 0; k < links.length; k++) {
+                var lt = (links[k].textContent || '').trim().toLowerCase();
+                if (lt === 'challan' && links[k].href) { href = links[k].href; break; }
+            }
             out.push({
                 row: r,
                 date: parseInt(m[3] + m[2] + m[1], 10),
-                order: oIdx >= 0 ? tds[oIdx].textContent.trim() : ('row' + r)
+                order: oIdx >= 0 ? tds[oIdx].textContent.trim() : ('row' + r),
+                urn: (uIdx >= 0 && tds[uIdx]) ? tds[uIdx].textContent.trim() : '',
+                href: href
             });
         }
-        return JSON.stringify(out);
+        var nx = '';
+        var nl = document.querySelector('a[rel="next"]');
+        if (!nl) {
+            var as = document.querySelectorAll('.pagination a');
+            for (var a = 0; a < as.length; a++) {
+                var tx = (as[a].textContent || '').trim().toLowerCase();
+                if (tx.indexOf('next') >= 0 || tx === '\u203a' || tx === '\u00bb') { nl = as[a]; break; }
+            }
+        }
+        if (nl && nl.href) nx = nl.href;
+        return JSON.stringify({rows: out, next: nx});
     }
     return null;
 })();
@@ -1116,6 +1135,15 @@ CHALLAN_JS = """
     }
     return false;
 })(%ROW%);
+"""
+
+# Challan பகுதியின் எழுத்தை எடு (இல்லையென்றால் காலி) - print க்கு முன் சரிபார்க்க
+CHALLAN_TEXT_JS = """
+(function () {
+    var b = document.querySelector('.printpmtreceipt');
+    if (!b) return '';
+    return (b.innerText || b.textContent || '');
+})();
 """
 
 # Challan பகுதியை மட்டும் வைத்து மற்றவற்றை நீக்க
@@ -1316,6 +1344,12 @@ class VATWindow(QMainWindow):
         self.pay_queue = []            # PDF download செய்ய வேண்டிய rows
         self.pay_cur = None            # இப்போது download ஆகும் row
         self.pay_si = -1               # Status column index
+        self.branch_code = ""          # PDF பெயருக்கான Branch Code
+        self.pdf_stem = ""             # இப்போதைய PDF பெயர் (Branch Code_Mon YYYY)
+        self.stem_counts = {}          # ஒரே பெயருக்கு எத்தனை PDF வரும்
+        self.pdf_path = ""             # இப்போது print ஆகும் PDF பாதை
+        self.ch_all = []               # Challan list: தேதி வரம்பு rows (அனைத்து pages)
+        self.ch_seen = set()           # படித்த page URL கள்
         self.logout_fallback = False   # இந்தப் பக்கத்தில் Logout கிடைக்காமல் payment-list க்குப் போனதா
         self.login_modal_seen = False  # Instructions modal தெரிந்ததா
         self.instr_retry = 0           # Instructions window வராததால் reload செய்த எண்ணிக்கை
@@ -1597,7 +1631,7 @@ class VATWindow(QMainWindow):
             "FY",
             "Returns Download Status",
             "Challan Download Status",
-            "Payment Details Status",
+            "AO Details",
         ]
 
         table = QTableWidget(0, len(columns))
@@ -1935,7 +1969,7 @@ class VATWindow(QMainWindow):
             return
         show = None
         if self.vat_view_mode == "Both":
-            show = {"Branch Code", "Challan Download Status", "Payment Details Status"}
+            show = {"Branch Code", "Challan Download Status", "AO Details"}
         for c, col in enumerate(EXCEL_COLUMNS):
             visible = show is None or col in show
             grid.setColumnHidden(c, not visible)
@@ -2057,19 +2091,19 @@ class VATWindow(QMainWindow):
     # ---------- Status cell இல் "saved" உள்ளதா ----------
     def status_col(self):
         # Work க்கேற்ற status column: Challan Download / Payment Details
-        name = ("Payment Details Status" if self.current_work == "Payment Details"
+        name = ("AO Details" if self.current_work == "Payment Details"
                 else "Challan Download Status")
         return EXCEL_COLUMNS.index(name)
 
     def phase_done(self, row, work):
         # குறிப்பிட்ட Work இன் status cell இல் "முடிந்தது" என்று உள்ளதா
-        name = ("Payment Details Status" if work == "Payment Details"
+        name = ("AO Details" if work == "Payment Details"
                 else "Challan Download Status")
         item = self.grid.item(row, EXCEL_COLUMNS.index(name))
         if not item:
             return False
         if work == "Payment Details":
-            return bool(re.match(r"\s*Payment Found\b", item.text(), re.I))
+            return bool(re.match(r"\s*AO Details Found\b", item.text(), re.I))
         return bool(re.search(r"\bsaved\b", item.text(), re.I))
 
     def is_saved(self, row):
@@ -2137,6 +2171,7 @@ class VATWindow(QMainWindow):
             r'[\\/:*?"<>|]', "_", f"{code}_{name}_FY {fyear}")
         self.pay_base = re.sub(
             r'[\\/:*?"<>|]', "_", f"{code}_{name}")
+        self.branch_code = re.sub(r'[\\/:*?"<>|]', "_", code)
 
         from_text = val("Transaction Start Date")
         end_text = val("Transaction End Date")
@@ -2331,6 +2366,8 @@ class VATWindow(QMainWindow):
         QTimer.singleShot(1500, self.open_payment_list)
 
     def open_payment_list(self):
+        self.ch_all = []
+        self.ch_seen = set()
         if self.current_work == "Payment Details":
             # payment-list இல் நிற்காமல் assessment-order-payments பக்கத்துக்குப் போ
             self.stage = "pay_details"
@@ -2357,8 +2394,31 @@ class VATWindow(QMainWindow):
                 self.browser.page().runJavaScript(DIAG_JS, self.show_diag)
             return
 
-        self.queue = [r for r in rows
-                      if self.date_from <= int(r["date"]) <= self.date_to]
+        # பக்கம் பக்கமாகச் சேகரி: தேதி வரம்பு rows ஐ சேர்; Next இருந்தால் அடுத்த page க்குப் போ
+        page_rows = rows.get("rows", []) if isinstance(rows, dict) else rows
+        nxt = rows.get("next", "") if isinstance(rows, dict) else ""
+        for r in page_rows:
+            if self.date_from <= int(r["date"]) <= self.date_to:
+                self.ch_all.append(r)
+        if nxt and nxt not in self.ch_seen:
+            self.ch_seen.add(nxt)
+            self.table_checks = 0
+            self.stage = "payment_list"
+            self.browser.setUrl(QUrl(nxt))
+            return
+
+        # Challan link உள்ள rows மட்டும்; ஒரே link இரண்டு முறை வந்தால் ஒன்று மட்டும்
+        seen_links = set()
+        self.queue = []
+        for r in self.ch_all:
+            h = r.get("href", "")
+            if h and h not in seen_links:
+                seen_links.add(h)
+                self.queue.append(r)
+        self.stem_counts = {}
+        for r in self.queue:
+            k = self.make_stem(r["date"])
+            self.stem_counts[k] = self.stem_counts.get(k, 0) + 1
         if not self.queue:
             if self.combined and self.logged_in:
                 self.set_status("No rows found within the given dates")
@@ -2387,13 +2447,15 @@ class VATWindow(QMainWindow):
             if self.table_checks < 30:
                 self.table_checks += 1
                 QTimer.singleShot(1000, self.read_payment_table)
-            else:
-                self.fail("Payment table not found")
+            else:  # table கிடைக்கவில்லை: AO Details Not Found
+                self.set_status("AO Details Not Found")
+                self.save_grid()
+                self.auto_logout()
             return
 
         rows = res.get("rows") or []
         if not rows:  # "No records found."
-            self.set_status("Payment Not Found")
+            self.set_status("AO Details Not Found")
             self.save_grid()
             self.auto_logout()
             return
@@ -2422,6 +2484,7 @@ class VATWindow(QMainWindow):
                 self.pay_all.append({
                     "cells": list(r),
                     "href": links[i] if i < len(links) else "",
+                    "ymd": d,
                     "dl": ""})
 
         nxt = res.get("next") or ""
@@ -2434,7 +2497,7 @@ class VATWindow(QMainWindow):
 
     def start_pay_downloads(self):
         if not self.pay_all:
-            self.set_status("Payment Not Found")
+            self.set_status("AO Details Not Found")
             self.save_grid()
             self.auto_logout()
             return
@@ -2448,13 +2511,17 @@ class VATWindow(QMainWindow):
             c = it["cells"]
             st = c[self.pay_si].strip() if self.pay_si < len(c) else ""
             if st.lower() == "success":
-                it["dl"] = "Failed"  # PDF சேமிக்கப்பட்டால் மட்டுமே Success
+                it["dl"] = "Download Failed"  # PDF சேமிக்கப்பட்டால் மட்டுமே Success
                 self.pay_queue.append(it)
             else:
                 it["dl"] = st        # Status செய்தியை அப்படியே நகலெடு
         self.done_count = 0
-        self.update_download_count()
         self.total_count = len(self.pay_queue)
+        self.stem_counts = {}
+        for it in self.pay_queue:
+            if it["href"]:
+                k = self.make_stem(it["ymd"])
+                self.stem_counts[k] = self.stem_counts.get(k, 0) + 1
         self.next_pay_challan()
 
     def next_pay_challan(self):
@@ -2462,6 +2529,7 @@ class VATWindow(QMainWindow):
             self.finish_payment()
             return
         self.pay_cur = self.pay_queue.pop(0)
+        self.pdf_stem = self.make_stem(self.pay_cur["ymd"])
         if not self.pay_cur["href"]:  # Challan link இல்லை: Failed ஆகவே இருக்கட்டும்
             QTimer.singleShot(0, self.next_pay_challan)
             return
@@ -2486,7 +2554,7 @@ class VATWindow(QMainWindow):
             self.fail(f"Could not save the payment xlsx: {e}")
             return
 
-        self.set_status("Payment Found")
+        self.set_status("AO Details Found")
         self.save_grid()
         self.auto_logout()
 
@@ -2612,8 +2680,11 @@ class VATWindow(QMainWindow):
 
         self.current = self.queue.pop(0)
         self.download_done = False
-        self.click_tries = 0
-        self.click_challan()
+        self.pdf_stem = self.make_stem(self.current["date"])
+        self.print_tries = 0
+        # button click க்குப் பதிலாக Challan link ஐ நேராகத் திற (list reload தேவையில்லை)
+        self.stage = "pay_challan"
+        self.browser.setUrl(QUrl(self.current["href"]))
 
     def click_challan(self):
         script = CHALLAN_JS.replace("%ROW%", str(int(self.current["row"])))
@@ -2646,9 +2717,27 @@ class VATWindow(QMainWindow):
                 self.go_back_to_list()
             return
 
+        self.browser.page().runJavaScript(CHALLAN_TEXT_JS, self.on_challan_text)
+
+    def on_challan_text(self, txt):
+        # print க்கு முன் சரிபார்: challan பகுதி உள்ளதா, (Challan Download இல்) சரியான URN தானா
+        expected = ""
+        if self.current_work == "Challan Download" and self.current:
+            expected = re.sub(r"\s+", "", str(self.current.get("urn", ""))).upper()
+        got = re.sub(r"\s+", "", txt or "").upper()
+        if not got or (expected and expected not in got):
+            self.print_tries += 1
+            if self.print_tries < 15:
+                QTimer.singleShot(1000, self.check_challan_page)
+            else:
+                self.go_back_to_list()  # இந்த row Failed; வேறு page ஐ print செய்யாதே
+            return
         self.browser.page().runJavaScript(ISOLATE_JS, self.on_isolated)
 
     def on_isolated(self, ok):
+        if not ok:  # challan பகுதி இல்லை: முழு page ஐ print செய்யாதே
+            self.go_back_to_list()
+            return
         # logo படம் ஏற்ற சிறிது நேரம் கொடு
         QTimer.singleShot(1500, self.save_challan_pdf)
 
@@ -4110,12 +4199,24 @@ class VATWindow(QMainWindow):
     def pdf_dir(self):
         return PAYMENT_DIR if self.current_work == "Payment Details" else DOWNLOAD_DIR
 
+    def make_stem(self, ymd):
+        # <Branch Code>_<முந்தைய மாதம் அதன் ஆண்டு>, எ.கா. 3678_Sep 2026
+        mons = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        ymd = int(ymd)
+        y, m = ymd // 10000, (ymd // 100) % 100
+        m -= 1
+        if m == 0:
+            m, y = 12, y - 1
+        return f"{self.branch_code}_{mons[m - 1]} {y}"
+
     def pdf_name(self):
         # Folder இல் ஏற்கனவே உள்ள கோப்புகளைப் பார்; replace ஆகாமல் (மிகப்பெரிய எண் + 1) இல் புதிய கோப்பு
         # "பெயர்.pdf" = 0, "பெயர்_1.pdf" = 1, "பெயர்_2.pdf" = 2 ...
+        stem = self.pdf_stem or self.base_name
         sfx = "_AO" if self.current_work == "Payment Details" else ""
         pat = re.compile(
-            r"^" + re.escape(self.base_name) + r"(?:_(\d+))?"
+            r"^" + re.escape(stem) + r"(?:_(\d+))?"
             + re.escape(sfx) + r"\.pdf$", re.I)
         nums = []
         try:
@@ -4126,11 +4227,11 @@ class VATWindow(QMainWindow):
         except OSError:
             pass
         if not nums:
-            # எதுவும் இல்லை: ஒன்று மட்டும் என்றால் எண் இல்லை, பல என்றால் _1 இலிருந்து
-            if self.total_count > 1:
-                return f"{self.base_name}_1{sfx}.pdf"
-            return f"{self.base_name}{sfx}.pdf"
-        return f"{self.base_name}_{max(nums) + 1}{sfx}.pdf"
+            # ஒரே பெயருக்கு பல PDF வந்தால் _1 இலிருந்து; ஒன்று மட்டும் என்றால் எண் இல்லை
+            if self.stem_counts.get(stem, 1) > 1:
+                return f"{stem}_1{sfx}.pdf"
+            return f"{stem}{sfx}.pdf"
+        return f"{stem}_{max(nums) + 1}{sfx}.pdf"
 
     def save_challan_pdf(self):
         os.makedirs(self.pdf_dir(), exist_ok=True)
@@ -4144,30 +4245,34 @@ class VATWindow(QMainWindow):
         layout = QPageLayout(
             QPageSize(QPageSize.A4), QPageLayout.Portrait,
             QMarginsF(10, 10, 10, 10), QPageLayout.Millimeter)
+        self.pdf_path = path
         self.browser.page().printToPdf(path, layout)
 
     def on_pdf_saved(self, path, ok):
+        # பழைய / இரட்டை signal ஐ புறக்கணி (அதே PDF இரண்டு முறை கணக்காவதைத் தடுக்க)
+        if (not self.pdf_path or os.path.basename(str(path)).lower()
+                != os.path.basename(self.pdf_path).lower()):
+            return
+        self.pdf_path = ""
         self.download_done = True
         if ok:
             self.done_count += 1
-            self.update_download_count()
+            if self.current_work != "Payment Details":
+                self.update_download_count()
             if self.current_work == "Payment Details" and self.pay_cur:
                 self.pay_cur["dl"] = "Success"
         QTimer.singleShot(1000, self.go_back_to_list)
 
     def challan_timeout(self, t):
         if t == self.token and not self.download_done:
+            self.pdf_path = ""  # தாமதமாக வரும் signal ஐ புறக்கணி
             self.go_back_to_list()
 
     def go_back_to_list(self):
         if self.current_work == "Payment Details":
             self.next_pay_challan()
             return
-        if not self.queue:
-            self.next_challan()  # இறுதி செய்தியைக் காட்டும்
-            return
-        self.stage = "reload_list"
-        self.browser.setUrl(QUrl(PAYMENT_LIST_URL))
+        self.next_challan()  # list reload இல்லை: அடுத்த Challan link க்கு நேராகப் போ
 
     def show_diag(self, info):
         if self.loop_mode:
