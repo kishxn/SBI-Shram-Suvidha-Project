@@ -2523,6 +2523,7 @@ class VATWindow(QMainWindow):
             else:
                 it["dl"] = st        # Status செய்தியை அப்படியே நகலெடு
         self.done_count = 0
+        self.update_download_count()
         self.total_count = len(self.pay_queue)
         self.stem_counts = {}
         for it in self.pay_queue:
@@ -2562,7 +2563,10 @@ class VATWindow(QMainWindow):
             self.fail(f"Could not save the payment xlsx: {e}")
             return
 
-        self.set_status("AO Details Found")
+        if self.done_count > 0:
+            self.set_status(f"{self.done_count} AO PDF(s) saved")
+        else:
+            self.set_status("No AO PDF downloaded")
         self.save_grid()
         self.auto_logout()
 
@@ -4291,8 +4295,7 @@ class VATWindow(QMainWindow):
         self.download_done = True
         if ok:
             self.done_count += 1
-            if self.current_work != "Payment Details":
-                self.update_download_count()
+            self.update_download_count()  # Challan: "Challan Download Status", AO: "AO Details"
             if self.current_work == "Payment Details" and self.pay_cur:
                 self.pay_cur["dl"] = "Success"
         QTimer.singleShot(1000, self.go_back_to_list)
