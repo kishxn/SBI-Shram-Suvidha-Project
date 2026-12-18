@@ -1137,6 +1137,14 @@ CHALLAN_JS = """
 })(%ROW%);
 """
 
+# Website இன் "Something Went Wrong" பிழைப் பக்கமா என்று பார்க்க
+ERROR_PAGE_JS = """
+(function () {
+    var t = (document.body && (document.body.innerText || document.body.textContent)) || '';
+    return /something went wrong/i.test(t);
+})();
+"""
+
 # Challan பகுதியின் எழுத்தை எடு (இல்லையென்றால் காலி) - print க்கு முன் சரிபார்க்க
 CHALLAN_TEXT_JS = """
 (function () {
@@ -1350,6 +1358,8 @@ class VATWindow(QMainWindow):
         self.pdf_path = ""             # இப்போது print ஆகும் PDF பாதை
         self.ch_all = []               # Challan list: தேதி வரம்பு rows (அனைத்து pages)
         self.ch_seen = set()           # படித்த page URL கள்
+        self.err_retry = 0             # ஒரு row க்கு பிழைப் பக்கம் மீண்டும் முயன்ற முறை
+        self.force_run = False         # Selected Row + Go: status எழுத்து இருந்தாலும் run செய்
         self.logout_fallback = False   # இந்தப் பக்கத்தில் Logout கிடைக்காமல் payment-list க்குப் போனதா
         self.login_modal_seen = False  # Instructions modal தெரிந்ததா
         self.instr_retry = 0           # Instructions window வராததால் reload செய்த எண்ணிக்கை
@@ -2071,6 +2081,7 @@ class VATWindow(QMainWindow):
         self.grid.selectRow(row)
         self.grid_row = row
         self.code_retry = 0
+        self.force_run = False
         self.on_go()
 
     # ---------- Excel மாற்றிய தேதி வடிவங்களையும் ஏற்கும் ----------
@@ -2102,9 +2113,8 @@ class VATWindow(QMainWindow):
         item = self.grid.item(row, EXCEL_COLUMNS.index(name))
         if not item:
             return False
-        if work == "Payment Details":
-            return bool(re.match(r"\s*AO Details Found\b", item.text(), re.I))
-        return bool(re.search(r"\bsaved\b", item.text(), re.I))
+        # status cell இல் எந்த எழுத்து இருந்தாலும் "ஏற்கனவே run ஆனது"; காலி என்றால் மட்டுமே run
+        return bool(item.text().strip())
 
     def is_saved(self, row):
         if self.combined:
@@ -2130,12 +2140,8 @@ class VATWindow(QMainWindow):
     def on_go_clicked(self):
         if not self.work_selected():
             return
-        row = self.grid.currentRow()
-        if row >= 0 and self.is_saved(row):
-            QMessageBox.information(
-                self, "VAT", "This row is already saved. Skipped.")
-            return
         self.code_retry = 0
+        self.force_run = True  # தேர்ந்தெடுத்த row: status இருந்தாலும் run செய்
         self.on_go()
 
     # ---------- Go click ----------
@@ -2148,7 +2154,8 @@ class VATWindow(QMainWindow):
         if self.combined:
             # Challan இன்னும் முடியவில்லை என்றால் அதிலிருந்து; இல்லையேல் நேராக Payment Details
             self.current_work = ("Payment Details"
-                                 if self.phase_done(row, "Challan Download")
+                                 if (not self.force_run
+                                     and self.phase_done(row, "Challan Download"))
                                  else "Challan Download")
 
         def val(col):
@@ -2529,6 +2536,7 @@ class VATWindow(QMainWindow):
             self.finish_payment()
             return
         self.pay_cur = self.pay_queue.pop(0)
+        self.err_retry = 0
         self.pdf_stem = self.make_stem(self.pay_cur["ymd"])
         if not self.pay_cur["href"]:  # Challan link இல்லை: Failed ஆகவே இருக்கட்டும்
             QTimer.singleShot(0, self.next_pay_challan)
@@ -2616,15 +2624,12 @@ class VATWindow(QMainWindow):
     def auto_logout(self):
         self.save_grid()  # ஒவ்வொரு logout இன்போதும் datagrid சேமிக்கப்படும்
         self.logout_fallback = False
-        if self.current_work == "Payment Details":
-            # Logout பட்டன் இதே (assessment-order-payments) பக்கத்தில் இருக்கிறது:
-            # வேறு பக்கத்துக்குப் போகாமல் நேராக click செய்
-            self.logout_tries = 0
-            QTimer.singleShot(500, self.click_logout)
-            return
-        # Challan பக்கம் மாற்றப்பட்டிருப்பதால், login ஆன பக்கத்தைத் திறந்து அங்கே click செய்
+        # Logout க்கு முன் அந்தந்த work இன் list பக்கத்தைத் திற; load ஆனதும் Logout click செய்
         self.stage = "logout_page"
-        self.browser.setUrl(QUrl(PAYMENT_LIST_URL))
+        if self.current_work == "Payment Details":
+            self.browser.setUrl(QUrl(PAYMENT_DETAILS_URL))
+        else:
+            self.browser.setUrl(QUrl(PAYMENT_LIST_URL))
 
     def show_completed(self):
         QMessageBox.information(self, "VAT", "Completed")
@@ -2662,6 +2667,11 @@ class VATWindow(QMainWindow):
         # Combined: Challan முடிந்ததும் logout செய்யாமல் Payment Details க்குப் போ
         if self.combined and self.current_work == "Challan Download":
             self.save_grid()
+            row = self.grid.currentRow()
+            if (not self.force_run and row >= 0
+                    and self.phase_done(row, "Payment Details")):
+                self.auto_logout()  # AO cell ஏற்கனவே நிரம்பியுள்ளது: AO ஐத் தவிர்
+                return
             self.current_work = "Payment Details"
             self.logout_fallback = False
             self.stage = "pay_details"
@@ -2682,6 +2692,7 @@ class VATWindow(QMainWindow):
         self.download_done = False
         self.pdf_stem = self.make_stem(self.current["date"])
         self.print_tries = 0
+        self.err_retry = 0
         # button click க்குப் பதிலாக Challan link ஐ நேராகத் திற (list reload தேவையில்லை)
         self.stage = "pay_challan"
         self.browser.setUrl(QUrl(self.current["href"]))
@@ -2710,14 +2721,37 @@ class VATWindow(QMainWindow):
 
     def on_challan_page(self, found):
         if not found:
-            self.print_tries += 1
-            if self.print_tries < 15:
-                QTimer.singleShot(1000, self.check_challan_page)
-            else:
-                self.go_back_to_list()
+            # challan இல்லை: "Something Went Wrong" பிழைப் பக்கமா என்று பார்
+            self.browser.page().runJavaScript(ERROR_PAGE_JS, self.on_challan_missing)
             return
 
         self.browser.page().runJavaScript(CHALLAN_TEXT_JS, self.on_challan_text)
+
+    def on_challan_missing(self, is_err):
+        if is_err:
+            if self.err_retry < 1:  # "try again in a few moments": ஒரு முறை மீண்டும் முயல்
+                self.err_retry += 1
+                self.print_tries = 0
+                QTimer.singleShot(3000, self.reopen_challan)
+                return
+            # மீண்டும் வந்தால்: AO இல் xlsx DownloadStatus இல் எழுது; அடுத்த row க்குப் போ
+            if self.current_work == "Payment Details" and self.pay_cur:
+                self.pay_cur["dl"] = "Something Went Wrong"
+            self.go_back_to_list()
+            return
+        self.print_tries += 1
+        if self.print_tries < 15:
+            QTimer.singleShot(1000, self.check_challan_page)
+        else:
+            self.go_back_to_list()
+
+    def reopen_challan(self):
+        item = self.pay_cur if self.current_work == "Payment Details" else self.current
+        if not item or not item.get("href"):
+            self.go_back_to_list()
+            return
+        self.stage = "pay_challan"
+        self.browser.setUrl(QUrl(item["href"]))
 
     def on_challan_text(self, txt):
         # print க்கு முன் சரிபார்: challan பகுதி உள்ளதா, (Challan Download இல்) சரியான URN தானா
