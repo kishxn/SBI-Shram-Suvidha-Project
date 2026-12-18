@@ -1655,7 +1655,7 @@ class VATWindow(QMainWindow):
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
         table.setSelectionMode(QAbstractItemView.SingleSelection)
         table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
-        table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+        table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)  # தேவைப்படும்போது மட்டும்
         self.grid = table
         table.horizontalHeader().sectionResized.connect(
             lambda *_: self.fit_table_width())
@@ -1810,7 +1810,7 @@ class VATWindow(QMainWindow):
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
         table.setSelectionMode(QAbstractItemView.SingleSelection)
         table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
-        table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+        table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)  # தேவைப்படும்போது மட்டும்
         self.shram_grid = table
         table.horizontalHeader().sectionResized.connect(
             lambda *_: self.fit_shram_table_width())
@@ -1851,15 +1851,16 @@ class VATWindow(QMainWindow):
             return
         if self.shram_view_mode != "Both":
             return
-        if self.shram_user_sized and not force:
-            return
         need = sum(grid.columnWidth(c) for c in range(grid.columnCount())
                    if not grid.isColumnHidden(c))
-        need += grid.verticalScrollBar().sizeHint().width() + 6
+        need += grid.verticalScrollBar().sizeHint().width() + 10
         avail = sp.width() if sp.width() > 100 else self.width() - 40
         avail -= sp.handleWidth()
         limit = min(int(avail * TABLE_MAX_RATIO), avail - WEBVIEW_MIN_WIDTH)
         w = max(200, min(need, limit))
+        # கையால் இழுத்திருந்தால்: உள்ளடக்கத்துக்கு இடம் போதாத போது மட்டும் விரிவாக்கு (சுருக்காதே)
+        if self.shram_user_sized and not force and w <= sp.sizes()[0]:
+            return
         sp.setSizes([w, max(1, avail - w)])
 
     # ---------- SwapView (Shram): Table / Website / Both ----------
@@ -1995,15 +1996,16 @@ class VATWindow(QMainWindow):
             return
         if self.vat_view_mode != "Both":
             return
-        if self.vat_user_sized and not force:
-            return
         need = sum(grid.columnWidth(c) for c in range(grid.columnCount())
                    if not grid.isColumnHidden(c))
-        need += grid.verticalScrollBar().sizeHint().width() + 6
+        need += grid.verticalScrollBar().sizeHint().width() + 10
         avail = sp.width() if sp.width() > 100 else self.width() - 40
         avail -= sp.handleWidth()
         limit = min(int(avail * TABLE_MAX_RATIO), avail - WEBVIEW_MIN_WIDTH)
         w = max(200, min(need, limit))
+        # கையால் இழுத்திருந்தால்: உள்ளடக்கத்துக்கு இடம் போதாத போது மட்டும் விரிவாக்கு (சுருக்காதே)
+        if self.vat_user_sized and not force and w <= sp.sizes()[0]:
+            return
         sp.setSizes([w, max(1, avail - w)])
 
     def resizeEvent(self, event):
