@@ -291,7 +291,7 @@ PAYMENT_DETAILS_URL = (
 # Shram Suvidha Excel active sheet இல் இந்த columns மட்டுமே இருக்க வேண்டும்  # NEW
 SHRAM_COLUMNS = [
     "Sn", "CIRCLE", "MODULE", "REGION", "BRANCH CODE", "BRANCH NAME", "LIN",
-    "USER ID", "PASSWORD", "Registration Number", "STATUS",
+    "USER ID", "PASSWORD", "Acknowledgement Number", "Registration Number", "STATUS",
 ]
 # LIN வடிவம்: 3-7325-6528-7 (எண்கள் மற்றும் - மட்டும்)  # NEW
 LIN_PATTERN = re.compile(r"[0-9]-[0-9]{4}-[0-9]{4}-[0-9]")
@@ -429,7 +429,7 @@ SHRAM_HOOK_JS = r"""
 SHRAM_TABLE_JS = r"""
 (function () {
     %HELPER%
-    var out = {found: false, rows: [], regIdx: -1, nameIdx: -1, notfound: false};
+    var out = {found: false, rows: [], regIdx: -1, nameIdx: -1, ackIdx: -1, notfound: false};
     var txt = norm(document.body.innerText);
     if (txt.indexOf('records not found') >= 0 || txt.indexOf('no records found') >= 0) {
         out.notfound = true;
@@ -441,6 +441,7 @@ SHRAM_TABLE_JS = r"""
         var n = norm(f.heads[j].textContent);
         if (n.indexOf('registration number') >= 0 && out.regIdx < 0) out.regIdx = j;
         if (n.indexOf('establishment name') >= 0 && out.nameIdx < 0) out.nameIdx = j;
+        if (n.indexOf('acknowledgement number') >= 0 && out.ackIdx < 0) out.ackIdx = j;
     }
     if (out.regIdx < 0 || out.nameIdx < 0) return JSON.stringify(out);
     var rows = f.t.querySelectorAll('tbody tr');
@@ -450,6 +451,7 @@ SHRAM_TABLE_JS = r"""
         out.rows.push({
             i: i,
             reg: (cells[out.regIdx].textContent || '').trim(),
+            ack: (out.ackIdx >= 0 && cells.length > out.ackIdx) ? (cells[out.ackIdx].textContent || '').trim() : null,
             name: (cells[out.nameIdx].textContent || '').replace(/\s+/g, ' ').trim(),
             txt: (rows[i].textContent || '').replace(/\s+/g, ' ').trim().substring(0, 3000)
         });
@@ -1748,6 +1750,7 @@ class VATWindow(QMainWindow):
             "LIN",
             "USER ID",
             "PASSWORD",
+            "Acknowledgement Number",
             "Registration Number",
             "STATUS",
         ]
@@ -3739,6 +3742,9 @@ class VATWindow(QMainWindow):
             self.shram_finish_row(f"LIN not found in table ({lin})")
             return
 
+        # website table இன் Acknowledgement Number ஐ form table இல் சேமி (way1 / way2 இரண்டிலும்)
+        self.shram_save_ack(match.get("ack"))
+
         # 1 row = 1 Action button:
         #   Registration Number காலி (அல்லது "-") = way1 : View Registration Application
         #   Registration Number உள்ளது          = way2 : Registration Certificate
@@ -3748,6 +3754,18 @@ class VATWindow(QMainWindow):
         self.shram_skipped = 0
         self.shram_pos = 0
         self.shram_next_download()
+
+    def shram_save_ack(self, ack):
+        # website table இல் உள்ளதை அப்படியே (காலி / "-" உட்பட) form table இல் எழுது; பழைய மதிப்பை overwrite
+        if ack is None:  # website table இல் இந்த column இல்லை
+            return
+        row = self.shram_grid_row
+        if 0 <= row < self.shram_grid.rowCount():
+            col = SHRAM_COLUMNS.index("Acknowledgement Number")
+            self.shram_grid.setItem(row, col, QTableWidgetItem(str(ack).strip()))
+            self.shram_grid.resizeColumnToContents(col)
+            self.fit_shram_table_width()
+            self.save_shram_grid()
 
     def shram_save_regno(self, reg):
         # way2: website table இன் Registration Number ஐ form table இல் சேமி
