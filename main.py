@@ -3930,7 +3930,7 @@ class VATWindow(QMainWindow):
             code = m.group(1)
             brname = re.sub(r"[^\w\s]|_", "", name[:m.start()])
             brname = re.sub(r"\s+", " ", brname).strip()
-            return f"{code}-{brname}"[:120].strip() if brname else code
+            return f"{code}_{brname}"[:120].strip() if brname else code
         # கடைசியில் எண் இல்லையென்றால் முழு பெயரையே (தவறான எழுத்துகள் நீக்கி) பயன்படுத்து
         return self.shram_safe_name(name, "Unnamed")
 
@@ -3974,6 +3974,8 @@ class VATWindow(QMainWindow):
                  for c in ("CIRCLE", "MODULE", "REGION")]
         self.shram_dir = os.path.join(SHRAM_OUTPUT_DIR, *parts)
         self.shram_base = self.shram_pdf_base(self.shram_cur.get("name", ""))
+        if self.shram_cur.get("mode") == "way2":  # website table இல் Registration Number உள்ளது
+            self.shram_base += "_OSH"
         try:
             os.makedirs(self.shram_dir, exist_ok=True)
         except OSError as e:
