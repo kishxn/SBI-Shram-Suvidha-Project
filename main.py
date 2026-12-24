@@ -291,7 +291,7 @@ PAYMENT_DETAILS_URL = (
 # Shram Suvidha Excel active sheet இல் இந்த columns மட்டுமே இருக்க வேண்டும்  # NEW
 SHRAM_COLUMNS = [
     "Sn", "CIRCLE", "MODULE", "REGION", "BRANCH CODE", "BRANCH NAME", "LIN",
-    "USER ID", "PASSWORD", "Acknowledgement Number", "Registration Number", "STATUS",
+    "USER ID", "PASSWORD", "Acknowledgement Number", "Registration Number", "STATUS", "Count Of PDF",
 ]
 # LIN வடிவம்: 3-7325-6528-7 (எண்கள் மற்றும் - மட்டும்)  # NEW
 LIN_PATTERN = re.compile(r"[0-9]-[0-9]{4}-[0-9]{4}-[0-9]")
@@ -1811,6 +1811,8 @@ class VATWindow(QMainWindow):
         table.setSelectionMode(QAbstractItemView.SingleSelection)
         table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)  # தேவைப்படும்போது மட்டும்
+        table.setColumnCount(len(SHRAM_COLUMNS))
+        table.setHorizontalHeaderLabels(SHRAM_COLUMNS)
         self.shram_grid = table
         table.horizontalHeader().sectionResized.connect(
             lambda *_: self.fit_shram_table_width())
@@ -3763,11 +3765,31 @@ class VATWindow(QMainWindow):
     # ==================================================================
     # registrationOsh: table -> Registration Number காலி என்றால் way1 (PDF download)
     # ==================================================================
+    def shram_set_pdf_count(self):
+        # Output\CIRCLE\MODULE\REGION folder இல் இந்த BRANCH CODE இன் PDF களை எண்ணு
+        row = self.shram_grid_row
+        code = self.shram_cell("BRANCH CODE")
+        if not (0 <= row < self.shram_grid.rowCount()) or not code.isdigit():
+            return
+        parts = [self.shram_safe_name(self.shram_cell(c), "_")
+                 for c in ("CIRCLE", "MODULE", "REGION")]
+        folder = os.path.join(SHRAM_OUTPUT_DIR, *parts)
+        pattern = re.compile(rf"0*{int(code)}([_-].*)?\.pdf", re.I)
+        try:
+            count = sum(1 for f in os.listdir(folder) if pattern.fullmatch(f))
+        except OSError:  # folder இன்னும் உருவாகவில்லை
+            count = 0
+        col = SHRAM_COLUMNS.index("Count Of PDF")
+        self.shram_grid.setItem(row, col, QTableWidgetItem(str(count)))
+        self.shram_grid.resizeColumnToContents(col)
+        self.fit_shram_table_width()
+
     def shram_finish_row(self, status):
         # இந்த row இன் process முடிவு: STATUS எழுதி, Loop என்றால் அடுத்த row க்கு
         self.shram_running = False
         self.shram_dl_expected = False
         self.shram_set_status(status)
+        self.shram_set_pdf_count()
         self.save_shram_grid()
         if self.shram_loop_mode:
             QTimer.singleShot(1000, self.shram_loop_next)
