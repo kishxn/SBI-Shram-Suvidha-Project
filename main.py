@@ -3447,6 +3447,7 @@ class VATWindow(QMainWindow):
             return
         self.shram_set_status(text)
         self.save_shram_grid()
+        self.shram_export_region_xlsx()
         QTimer.singleShot(1000, self.shram_loop_next)
 
     # ---------- Single ----------
@@ -3784,6 +3785,53 @@ class VATWindow(QMainWindow):
         self.shram_grid.resizeColumnToContents(col)
         self.fit_shram_table_width()
 
+    def shram_export_region_xlsx(self):
+        # இந்த row இன் REGION க்கு உரிய எல்லா rows ஐயும் xlsx ஆக எழுது
+        row = self.shram_grid_row
+        if not (0 <= row < self.shram_grid.rowCount()):
+            return
+
+        def text(r, col):
+            item = self.shram_grid.item(r, SHRAM_COLUMNS.index(col))
+            return item.text() if item else ""
+
+        keys = ("CIRCLE", "MODULE", "REGION")
+
+        def region_of(r):
+            return [self.shram_safe_name(text(r, c), "_") for c in keys]
+
+        parts = region_of(row)
+        folder = os.path.join(SHRAM_OUTPUT_DIR, *parts)
+        path = os.path.join(folder, "_".join(parts) + ".xlsx")
+        try:
+            from openpyxl import Workbook
+            from openpyxl.utils import get_column_letter
+
+            wb = Workbook()
+            ws = wb.active
+            ws.append(SHRAM_COLUMNS)
+            rows = [r for r in range(self.shram_grid.rowCount())
+                    if region_of(r) == parts]
+            for sn, r in enumerate(rows, start=1):
+                for c, col in enumerate(SHRAM_COLUMNS, start=1):
+                    value = sn if col == "Sn" else text(r, col)
+                    cell = ws.cell(row=sn + 1, column=c, value=value)
+                    if isinstance(value, str):
+                        cell.data_type = "s"  # text ஆகவே வைக்க (முழு எண் தெரியும்)
+            for c, cells in enumerate(ws.columns, start=1):
+                width = max(len(str(x.value or "")) for x in cells)
+                ws.column_dimensions[get_column_letter(c)].width = width + 3
+            os.makedirs(folder, exist_ok=True)
+            wb.save(path)
+        except Exception as e:
+            # Loop நிற்காமல் இருக்க non-modal message
+            self.shram_xlsx_box = QMessageBox(
+                QMessageBox.Warning, "Shram Suvidha",
+                f"Could not save the Excel file (is it open?):\n{path}\n{e}",
+                QMessageBox.Ok, self)
+            self.shram_xlsx_box.setModal(False)
+            self.shram_xlsx_box.show()
+
     def shram_finish_row(self, status):
         # இந்த row இன் process முடிவு: STATUS எழுதி, Loop என்றால் அடுத்த row க்கு
         self.shram_running = False
@@ -3791,6 +3839,7 @@ class VATWindow(QMainWindow):
         self.shram_set_status(status)
         self.shram_set_pdf_count()
         self.save_shram_grid()
+        self.shram_export_region_xlsx()
         if self.shram_loop_mode:
             QTimer.singleShot(1000, self.shram_loop_next)
         else:
